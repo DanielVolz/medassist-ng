@@ -59,11 +59,8 @@ describe("auth recovery orchestration", () => {
 		return user;
 	}
 
-	it.each([
-		undefined,
-		"de",
-		"pt-PT",
-	])("looks up case-insensitive accounts and normalizes recovery language: %s", async (language) => {
+	const recoveryLanguageTitle = "looks up case-insensitive accounts and normalizes recovery language: %s";
+	it.each([undefined, "de", "pt-PT"])(recoveryLanguageTitle, async (language) => {
 		const user = await createUser();
 		if (language) await testDb.insert(userSettings).values({ userId: user.id, language });
 		expect(await requestLocalPasswordReset("RECOVERY@EXAMPLE.COM")).toBeNull();
@@ -76,13 +73,8 @@ describe("auth recovery orchestration", () => {
 		expect(discard).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		"missing",
-		"inactive",
-		"sso",
-		"sso-with-hash",
-		"no-email",
-	])("performs dummy work without recovery side effects for %s", async (kind) => {
+	const recoveryDummyWorkTitle = "performs dummy work without recovery side effects for %s";
+	it.each(["missing", "inactive", "sso", "sso-with-hash", "no-email"])(recoveryDummyWorkTitle, async (kind) => {
 		if (kind !== "missing")
 			await createUser({
 				isActive: kind !== "inactive",
@@ -106,10 +98,8 @@ describe("auth recovery orchestration", () => {
 		await expect(requestLocalPasswordReset(user.username)).rejects.toThrow("discard failed");
 	});
 
-	it.each([
-		true,
-		false,
-	])("hashes before consuming a reset token and preserves consumption result %s", async (result) => {
+	const resetTokenConsumptionTitle = "hashes before consuming a reset token and preserves consumption result %s";
+	it.each([true, false])(resetTokenConsumptionTitle, async (result) => {
 		const hash = vi.spyOn(passwords, "hashPassword").mockResolvedValue("password-hash");
 		consume.mockResolvedValue(result);
 		expect(await resetLocalPassword("reset-token", "new-password")).toBe(result);

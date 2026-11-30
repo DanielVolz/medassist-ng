@@ -109,10 +109,8 @@ describe("local auth account service", () => {
 		expect(await testDb.select().from(users)).toHaveLength(1);
 	});
 
-	it.each([
-		"localuser",
-		"LOCAL@EXAMPLE.COM",
-	])("authenticates by case-insensitive username or email: %s", async (login) => {
+	const authenticationByLoginTitle = "authenticates by case-insensitive username or email: %s";
+	it.each(["localuser", "LOCAL@EXAMPLE.COM"])(authenticationByLoginTitle, async (login) => {
 		const user = await createUser();
 		expect(await authenticateLocalCredentials(login, password)).toEqual({
 			ok: true,
@@ -124,32 +122,31 @@ describe("local auth account service", () => {
 		expect(await testDb.select().from(refreshTokens)).toEqual([]);
 	});
 
-	it.each([
-		"missing_user",
-		"inactive_account",
-		"sso_only_account",
-		"wrong_password",
-	] as const)("preserves rejection reason, dummy work and unchanged login timestamps: %s", async (reason) => {
-		const user =
-			reason === "missing_user"
-				? undefined
-				: await createUser({
-						isActive: reason !== "inactive_account",
-						passwordHash: reason === "sso_only_account" ? null : passwordHash,
-					});
-		const dummy = vi.spyOn(passwords, "performDummyCredentialWork").mockResolvedValue(undefined);
-		const verify = vi.spyOn(passwords, "verifyPassword");
-		expect(await authenticateLocalCredentials("LocalUser", "WrongPassword")).toEqual(
-			user ? { ok: false, reason, userId: user.id } : { ok: false, reason }
-		);
-		expect(dummy).toHaveBeenCalledTimes(reason === "wrong_password" ? 0 : 1);
-		expect(verify).toHaveBeenCalledTimes(reason === "wrong_password" ? 1 : 0);
-		const [unchanged] = await testDb.select().from(users);
-		if (user) {
-			expect(unchanged.lastLoginAt).toBeNull();
-			expect(unchanged.updatedAt).toEqual(user.updatedAt);
+	const rejectedAuthenticationTitle = "preserves rejection reason, dummy work and unchanged login timestamps: %s";
+	it.each(["missing_user", "inactive_account", "sso_only_account", "wrong_password"] as const)(
+		rejectedAuthenticationTitle,
+		async (reason) => {
+			const user =
+				reason === "missing_user"
+					? undefined
+					: await createUser({
+							isActive: reason !== "inactive_account",
+							passwordHash: reason === "sso_only_account" ? null : passwordHash,
+						});
+			const dummy = vi.spyOn(passwords, "performDummyCredentialWork").mockResolvedValue(undefined);
+			const verify = vi.spyOn(passwords, "verifyPassword");
+			expect(await authenticateLocalCredentials("LocalUser", "WrongPassword")).toEqual(
+				user ? { ok: false, reason, userId: user.id } : { ok: false, reason }
+			);
+			expect(dummy).toHaveBeenCalledTimes(reason === "wrong_password" ? 0 : 1);
+			expect(verify).toHaveBeenCalledTimes(reason === "wrong_password" ? 1 : 0);
+			const [unchanged] = await testDb.select().from(users);
+			if (user) {
+				expect(unchanged.lastLoginAt).toBeNull();
+				expect(unchanged.updatedAt).toEqual(user.updatedAt);
+			}
 		}
-	});
+	);
 
 	it("checks account activity before SSO-only credentials", async () => {
 		const user = await createUser({ isActive: false, passwordHash: null, authProvider: "oidc" });

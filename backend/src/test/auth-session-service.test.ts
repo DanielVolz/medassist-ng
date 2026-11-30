@@ -96,11 +96,8 @@ describe("auth session service", () => {
 		expect(await testDb.select().from(refreshTokens)).toHaveLength(2);
 	});
 
-	it.each([
-		{ revoked: true },
-		{ expired: true },
-		{ version: 3 },
-	])("rejects unusable refresh sessions without creating a replacement: %j", async (options) => {
+	const unusableRefreshSessionTitle = "rejects unusable refresh sessions without creating a replacement: %j";
+	it.each([{ revoked: true }, { expired: true }, { version: 3 }])(unusableRefreshSessionTitle, async (options) => {
 		const token = await createSession(options);
 		expect(await rotateRefreshSession(app, token)).toEqual(invalid);
 		expect(await testDb.select().from(refreshTokens)).toHaveLength(1);

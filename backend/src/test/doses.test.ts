@@ -629,11 +629,9 @@ describe("Dose Tracking API", () => {
 	});
 
 	describe("single-dose skip routes", () => {
-		it.each([
-			"owner",
-			"shared",
-			"dismiss",
-		])("handles concurrent and repeated %s skips without duplicates or lost taken metadata", async (route) => {
+		const concurrentDoseSkipTitle =
+			"handles concurrent and repeated %s skips without duplicates or lost taken metadata";
+		it.each(["owner", "shared", "dismiss"])(concurrentDoseSkipTitle, async (route) => {
 			const start = buildLocalDoseStart();
 			await insertMedication({ id: 6, userId, takenBy: ["Max"], start });
 			await _insertShareToken(userId, "aaaaaaaaaaaaaaaa", "Max");

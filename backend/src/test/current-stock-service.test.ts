@@ -185,10 +185,8 @@ describe("computeMedicationCurrentStock", () => {
 		expect(malformedScheduleStock).toBe(5);
 	});
 
-	it.each([
-		"automatic",
-		"manual",
-	] as const)("applies exact schedule rebases before rounding in %s mode", (stockCalculationMode) => {
+	const scheduleRebaseTitle = "applies exact schedule rebases before rounding in %s mode";
+	it.each(["automatic", "manual"] as const)(scheduleRebaseTitle, (stockCalculationMode) => {
 		const rebasedMedication = medication({
 			packCount: 0,
 			looseTablets: 10,
@@ -204,10 +202,9 @@ describe("computeMedicationCurrentStock", () => {
 		expect(computeMedicationCurrentStock(options)).toBe(8);
 	});
 
-	it.each([
-		"automatic",
-		"manual",
-	] as const)("subtracts exact active as-needed milli effects and retains scheduled-dose identity in %s mode", (stockCalculationMode) => {
+	const activeAsNeededEffectsTitle =
+		"subtracts exact active as-needed milli effects and retains scheduled-dose identity in %s mode";
+	it.each(["automatic", "manual"] as const)(activeAsNeededEffectsTitle, (stockCalculationMode) => {
 		const scheduledDose = dose({ doseId: buildDoseId(7, 0, new Date("2026-03-10T00:00:00.000Z").getTime()) });
 		const anchor = dose({ id: 2, doseId: "as-needed:2dfe2cca-1b2e-4a2c-9c31-d5aa9f5b0dce" });
 		const options = {

@@ -239,32 +239,32 @@ describe("useRefill", () => {
 		expect(mockLoadMeds).toHaveBeenCalled();
 	});
 
-	it.each([
-		"refill",
-		"stock",
-	])("dismisses successful %s saves without closing the underlying detail on popstate", async (kind) => {
-		const parentClose = vi.fn();
-		const { result } = renderHook(() => {
-			useModalHistory(true, "medDetail", parentClose);
-			return useRefill();
-		});
-		const med = createRefillMedication();
-		act(() => {
-			if (kind === "refill") result.current.openRefillModal();
-			else result.current.openEditStockModal(med, { all: [] });
-		});
-		await act(async () => {
-			if (kind === "refill") await result.current.submitRefill(1, null, vi.fn(), vi.fn());
-			else await result.current.submitStockCorrection(1, med, vi.fn());
-		});
-		expect(result.current.showRefillModal).toBe(false);
-		expect(result.current.showEditStockModal).toBe(false);
-		expect(window.history.back).toHaveBeenCalledTimes(1);
-		act(() => window.dispatchEvent(new PopStateEvent("popstate")));
-		expect(parentClose).not.toHaveBeenCalled();
-		act(() => window.dispatchEvent(new PopStateEvent("popstate")));
-		expect(parentClose).toHaveBeenCalledTimes(1);
-	});
+	it.each(["refill", "stock"])(
+		"dismisses successful %s saves without closing the underlying detail on popstate",
+		async (kind) => {
+			const parentClose = vi.fn();
+			const { result } = renderHook(() => {
+				useModalHistory(true, "medDetail", parentClose);
+				return useRefill();
+			});
+			const med = createRefillMedication();
+			act(() => {
+				if (kind === "refill") result.current.openRefillModal();
+				else result.current.openEditStockModal(med, { all: [] });
+			});
+			await act(async () => {
+				if (kind === "refill") await result.current.submitRefill(1, null, vi.fn(), vi.fn());
+				else await result.current.submitStockCorrection(1, med, vi.fn());
+			});
+			expect(result.current.showRefillModal).toBe(false);
+			expect(result.current.showEditStockModal).toBe(false);
+			expect(window.history.back).toHaveBeenCalledTimes(1);
+			act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+			expect(parentClose).not.toHaveBeenCalled();
+			act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+			expect(parentClose).toHaveBeenCalledTimes(1);
+		}
+	);
 
 	it("does not submit refill if both values are 0", async () => {
 		const { result } = renderHook(() => useRefill());
@@ -449,42 +449,39 @@ describe("useRefill", () => {
 		{ id: 9, packageType: "bottle" as const, name: "Zero Reset Bottle", totalPills: 100, looseTablets: 20 },
 		{ id: 10, packageType: "inhaler" as const, name: "Zero Reset Inhaler", totalPills: 200, looseTablets: 40 },
 		{ id: 11, packageType: "injection" as const, name: "Zero Reset Injection", totalPills: 12, looseTablets: 4 },
-	])("resets $packageType stock correction payload to zero base fields", async ({
-		id,
-		packageType,
-		name,
-		totalPills,
-		looseTablets,
-	}) => {
-		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
+	])(
+		"resets $packageType stock correction payload to zero base fields",
+		async ({ id, packageType, name, totalPills, looseTablets }) => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
 
-		const med: Medication = {
-			id,
-			name,
-			packageType,
-			packCount: 1,
-			blistersPerPack: 1,
-			pillsPerBlister: 1,
-			totalPills,
-			looseTablets,
-			stockAdjustment: 5,
-			takenBy: [],
-			blisters: [{ usage: 1, every: 1, start: "2026-01-31T20:27:00" }],
-			updatedAt: null,
-		};
+			const med: Medication = {
+				id,
+				name,
+				packageType,
+				packCount: 1,
+				blistersPerPack: 1,
+				pillsPerBlister: 1,
+				totalPills,
+				looseTablets,
+				stockAdjustment: 5,
+				takenBy: [],
+				blisters: [{ usage: 1, every: 1, start: "2026-01-31T20:27:00" }],
+				updatedAt: null,
+			};
 
-		const body = await submitZeroedStockCorrection({
-			id,
-			med,
-			coverage: { name, medsLeft: 25, daysLeft: 25 } as Coverage,
-		});
+			const body = await submitZeroedStockCorrection({
+				id,
+				med,
+				coverage: { name, medsLeft: 25, daysLeft: 25 } as Coverage,
+			});
 
-		expect(body).toEqual({
-			stockAdjustment: 0,
-			packCount: 0,
-			looseTablets: 0,
-		});
-	});
+			expect(body).toEqual({
+				stockAdjustment: 0,
+				packCount: 0,
+				looseTablets: 0,
+			});
+		}
+	);
 
 	it.each([
 		{

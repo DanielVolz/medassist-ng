@@ -129,7 +129,7 @@ export function collectUiDomDiagnostics(targets: AxeDiagnosticTarget[]): UiDomDi
 	};
 	const safeFontFamily = (value: string) => (/^[a-zA-Z0-9 ,'"_-]{1,120}$/.test(value) ? value : "unavailable");
 	const safeComputedColor = (value: string) => pageSafeColor(value) ?? "unavailable";
-	const describe = (element: Element, kind: string, index: number): ElementMeasurement => {
+	const measureElement = (element: Element, kind: string, index: number): ElementMeasurement => {
 		const style = getComputedStyle(element);
 		const rect = element.getBoundingClientRect();
 		return {
@@ -176,11 +176,11 @@ export function collectUiDomDiagnostics(targets: AxeDiagnosticTarget[]): UiDomDi
 		{ kind: "action", selector: "button", limit: 8 },
 	];
 	const elements: ElementMeasurement[] = [];
-	if (editor) elements.push(describe(editor, "editor", 0));
+	if (editor) elements.push(measureElement(editor, "editor", 0));
 	for (const { kind, selector, limit } of selected) {
 		Array.from(editor?.querySelectorAll(selector) ?? [])
 			.slice(0, limit)
-			.forEach((element, index) => elements.push(describe(element, kind, index)));
+			.forEach((element, index) => elements.push(measureElement(element, kind, index)));
 	}
 
 	const themeValue = document.documentElement.dataset.theme ?? document.body.dataset.theme ?? "";
@@ -229,7 +229,7 @@ export function collectUiDomDiagnostics(targets: AxeDiagnosticTarget[]): UiDomDi
 			return {
 				index,
 				tag: element?.tagName.toLowerCase() ?? null,
-				measurement: element ? describe(element, "axe-target", index) : null,
+				measurement: element ? measureElement(element, "axe-target", index) : null,
 				contrast: target.contrast.map((contrast) => {
 					const safe: SafeAxeContrast = {};
 					const fgColor = typeof contrast.fgColor === "string" ? pageSafeColor(contrast.fgColor) : null;

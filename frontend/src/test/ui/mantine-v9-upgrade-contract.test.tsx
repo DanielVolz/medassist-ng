@@ -92,11 +92,46 @@ function readCssVariable(section: object, key: string) {
 	return (section as Record<string, string | undefined>)[key];
 }
 
+let providerSnapshot:
+	| {
+			primaryColor: string;
+			usesClinicalResolver: boolean;
+	  }
+	| undefined;
+
+function ProviderProbe() {
+	const theme = useMantineTheme();
+	const resolver = useMantineCssVariablesResolver();
+	providerSnapshot = {
+		primaryColor: theme.primaryColor,
+		usesClinicalResolver: resolver === cssVariablesResolver,
+	};
+
+	return <div data-testid="provider-child">provider child</div>;
+}
+
+function ModalTrigger() {
+	return (
+		<button
+			type="button"
+			onClick={() =>
+				modals.open({
+					children: <div>Provider modal body</div>,
+					title: "Provider modal",
+				})
+			}
+		>
+			open modal
+		</button>
+	);
+}
+
 // Regression rationale: these provider, modal, and headroom behaviors are exercised as component integration contracts after the framework upgrade.
 describe("Mantine v9 upgrade contract", () => {
 	beforeEach(() => {
 		setHeadroomPinned(true);
 		notificationProps.latest = undefined;
+		providerSnapshot = undefined;
 		document.documentElement.removeAttribute("data-theme");
 	});
 
@@ -148,24 +183,6 @@ describe("Mantine v9 upgrade contract", () => {
 	});
 
 	it("mounts Mantine providers and preserves notification hover pause behavior", () => {
-		let providerSnapshot:
-			| {
-					primaryColor: string;
-					usesClinicalResolver: boolean;
-			  }
-			| undefined;
-
-		function ProviderProbe() {
-			const theme = useMantineTheme();
-			const resolver = useMantineCssVariablesResolver();
-			providerSnapshot = {
-				primaryColor: theme.primaryColor,
-				usesClinicalResolver: resolver === cssVariablesResolver,
-			};
-
-			return <div data-testid="provider-child">provider child</div>;
-		}
-
 		render(
 			<AppUiProvider>
 				<ProviderProbe />
@@ -186,22 +203,6 @@ describe("Mantine v9 upgrade contract", () => {
 	});
 
 	it("keeps the modal provider capable of rendering opened modals", async () => {
-		function ModalTrigger() {
-			return (
-				<button
-					type="button"
-					onClick={() =>
-						modals.open({
-							children: <div>Provider modal body</div>,
-							title: "Provider modal",
-						})
-					}
-				>
-					open modal
-				</button>
-			);
-		}
-
 		render(
 			<AppUiProvider>
 				<ModalTrigger />

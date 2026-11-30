@@ -794,16 +794,15 @@ describe("UserProfile", () => {
 		expect(screen.queryByRole("img", { name: "testuser" })).not.toBeInTheDocument();
 	});
 
-	it.each([
-		"",
-		"javascript:alert(1)",
-		"https://user:password@images.example.test/avatar.png",
-	])("falls back to initials for absent or invalid provider pictures (%#)", async (oidcPictureUrl) => {
-		mockProfileRequests([{ ...mockUser, oidcPictureUrl }]);
-		renderUserProfile();
-		expect(await screen.findByText("T")).toBeInTheDocument();
-		expect(screen.queryByRole("img", { name: "testuser" })).not.toBeInTheDocument();
-	});
+	it.each(["", "javascript:alert(1)", "https://user:password@images.example.test/avatar.png"])(
+		"falls back to initials for absent or invalid provider pictures (%#)",
+		async (oidcPictureUrl) => {
+			mockProfileRequests([{ ...mockUser, oidcPictureUrl }]);
+			renderUserProfile();
+			expect(await screen.findByText("T")).toBeInTheDocument();
+			expect(screen.queryByRole("img", { name: "testuser" })).not.toBeInTheDocument();
+		}
+	);
 
 	it("renders change password section", async () => {
 		render(

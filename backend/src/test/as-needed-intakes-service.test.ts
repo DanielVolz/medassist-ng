@@ -255,12 +255,13 @@ describe("as-needed intake service", () => {
 		expect(await getAsNeededAnchorDoseIds(db, 2, [`as-needed:${event.eventId}`])).toEqual(new Set());
 	});
 
+	const eligibilityFailureTitle = "rejects %s medication eligibility without an anchor or event";
 	it.each([
 		["scheduled", { intakes: [{ usage: 1, every: 1, start: "2099-01-01T08:00:00" }] }, undefined, "NOT_ELIGIBLE"],
 		["ended", { endDate: "2000-01-01" }, undefined, "NOT_ELIGIBLE"],
 		["obsolete", { isObsolete: true }, undefined, "NOT_ELIGIBLE"],
 		["unassigned person", { people: ["Ava"] }, "Ben", "INVALID_PERSON"],
-	] as const)("rejects %s medication eligibility without an anchor or event", async (_case, options, personName, code) => {
+	] as const)(eligibilityFailureTitle, async (_case, options, personName, code) => {
 		const medicationId = await seedMedication(options);
 		await expectCode(
 			createAsNeededIntake({ userId: 1, medicationId, quantity: 1, personName, idempotencyKey: intentKey() }),

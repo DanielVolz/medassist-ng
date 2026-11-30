@@ -138,10 +138,8 @@ describe("zero-schedule production write serialization", () => {
 		rmSync(dataDir, { force: true, recursive: true });
 	});
 
-	it.each<StockMode>([
-		"automatic",
-		"manual",
-	])("serializes simultaneous schedule boundary writes and preserves raw %s stock", async (stockCalculationMode) => {
+	const scheduleBoundaryTitle = "serializes simultaneous schedule boundary writes and preserves raw %s stock";
+	it.each<StockMode>(["automatic", "manual"])(scheduleBoundaryTitle, async (stockCalculationMode) => {
 		await db.delete(doseTracking);
 		await db.delete(medications);
 		await db.delete(userSettings);
@@ -303,10 +301,9 @@ process.stdin.once("data", async () => {
 		}
 	});
 
-	it.each<StockMode>([
-		"automatic",
-		"manual",
-	])("rebases %s refills from transaction-visible raw stock and consumes prior event effects exactly", async (stockCalculationMode) => {
+	const refillRebaseTitle =
+		"rebases %s refills from transaction-visible raw stock and consumes prior event effects exactly";
+	it.each<StockMode>(["automatic", "manual"])(refillRebaseTitle, async (stockCalculationMode) => {
 		idempotencySequence = 0;
 		await db.delete(asNeededIntakeEvents);
 		await db.delete(doseTracking);

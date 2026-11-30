@@ -158,10 +158,8 @@ describe("calculatePlannerDemandRows", () => {
 		});
 	});
 
-	it.each([
-		"automatic",
-		"manual",
-	] as const)("subtracts active owner effects from planner stock in %s mode", async (stockCalculationMode) => {
+	const plannerStockEffectsTitle = "subtracts active owner effects from planner stock in %s mode";
+	it.each(["automatic", "manual"] as const)(plannerStockEffectsTitle, async (stockCalculationMode) => {
 		await testClient.execute("INSERT INTO users (id, username) VALUES (1, 'planner-owner')");
 		await testClient.execute("INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (1, ?)", [
 			stockCalculationMode,

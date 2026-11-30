@@ -137,10 +137,8 @@ describe("runtime scheduler lifecycles", () => {
 		}
 	});
 
-	it.each([
-		false,
-		true,
-	])("shares scheduler ownership only after successful listen (B succeeds: %s)", async (succeeds) => {
+	const schedulerOwnershipTitle = "shares scheduler ownership only after successful listen (B succeeds: %s)";
+	it.each([false, true])(schedulerOwnershipTitle, async (succeeds) => {
 		const a = Fastify();
 		const b = Fastify();
 		const starts = [

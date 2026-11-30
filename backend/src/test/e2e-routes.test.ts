@@ -115,6 +115,13 @@ function visibleDoseTimestampMs(): number {
 // =============================================================================
 
 describe("E2E Tests with Real Routes", () => {
+	const refillAfterZeroTitle = "should refill $name correctly after stock correction to zero";
+	const discreteContainerTitle = "should create and return $label type medication";
+	const refillAfterPriorConsumptionTitle =
+		"should refill from the persisted stock baseline after prior consumption for $name";
+	const amountBasedRefillTitle =
+		"should derive amount-based refill counts and decrement prescription remaining refills for $name";
+
 	let app: FastifyInstance;
 	let corsApp: FastifyInstance;
 	let userId: number;
@@ -3595,15 +3602,16 @@ describe("E2E Tests with Real Routes", () => {
 				expectedLooseTablets: 3,
 				expectedPersistedCapacity: 12,
 			},
-		])("should refill $name correctly after stock correction to zero", async ({
-			payload,
-			zeroPayload,
-			refillPayload,
-			expectedTotalPills,
-			expectedPackCount,
-			expectedLooseTablets,
-			expectedPersistedCapacity,
-		}) => {
+		])(refillAfterZeroTitle, async (testCase) => {
+			const {
+				payload,
+				zeroPayload,
+				refillPayload,
+				expectedTotalPills,
+				expectedPackCount,
+				expectedLooseTablets,
+				expectedPersistedCapacity,
+			} = testCase;
 			const createResponse = await app.inject({
 				method: "POST",
 				url: "/medications",
@@ -3705,10 +3713,8 @@ describe("E2E Tests with Real Routes", () => {
 			expect(data.looseTablets).toBe(180);
 		});
 
-		it.each(discreteContainerMedications)("should create and return $label type medication", async ({
-			payload,
-			expectedDoseUnit,
-		}) => {
+		it.each(discreteContainerMedications)(discreteContainerTitle, async (testCase) => {
+			const { payload, expectedDoseUnit } = testCase;
 			const response = await app.inject({
 				method: "POST",
 				url: "/medications",
@@ -3915,19 +3921,20 @@ describe("E2E Tests with Real Routes", () => {
 				expectedPersistedTotalPills: 110,
 				expectedStockAdjustment: 0,
 			},
-		])("should refill from the persisted stock baseline after prior consumption for $name", async ({
-			payload,
-			refillPayload,
-			expectedVisibleStockBeforeRefill,
-			expectedQuantityAdded,
-			expectedResponsePacksAdded,
-			expectedAmountPerPackage,
-			expectedPackCount,
-			expectedLooseTablets,
-			expectedTotalPills,
-			expectedPersistedTotalPills,
-			expectedStockAdjustment,
-		}) => {
+		])(refillAfterPriorConsumptionTitle, async (testCase) => {
+			const {
+				payload,
+				refillPayload,
+				expectedVisibleStockBeforeRefill,
+				expectedQuantityAdded,
+				expectedResponsePacksAdded,
+				expectedAmountPerPackage,
+				expectedPackCount,
+				expectedLooseTablets,
+				expectedTotalPills,
+				expectedPersistedTotalPills,
+				expectedStockAdjustment,
+			} = testCase;
 			await testClient.execute({
 				sql: `INSERT OR REPLACE INTO user_settings (user_id, stock_calculation_mode) VALUES (?, 'manual')`,
 				args: [userId],
@@ -4211,16 +4218,17 @@ describe("E2E Tests with Real Routes", () => {
 				expectedTotalPills: 160,
 				expectedAmountPerPackage: 40,
 			},
-		])("should derive amount-based refill counts and decrement prescription remaining refills for $name", async ({
-			payload,
-			refillPayload,
-			expectedVisibleStockBeforeRefill,
-			expectedPacksAdded,
-			expectedLooseAdded,
-			expectedRemainingRefills,
-			expectedTotalPills,
-			expectedAmountPerPackage,
-		}) => {
+		])(amountBasedRefillTitle, async (testCase) => {
+			const {
+				payload,
+				refillPayload,
+				expectedVisibleStockBeforeRefill,
+				expectedPacksAdded,
+				expectedLooseAdded,
+				expectedRemainingRefills,
+				expectedTotalPills,
+				expectedAmountPerPackage,
+			} = testCase;
 			await testClient.execute({
 				sql: `INSERT OR REPLACE INTO user_settings (user_id, stock_calculation_mode) VALUES (?, 'manual')`,
 				args: [userId],

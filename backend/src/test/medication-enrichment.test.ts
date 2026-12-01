@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestApp, closeTestApp, type TestContext } from "./setup.js";
 
@@ -240,6 +242,77 @@ describe("medication enrichment", () => {
 			},
 		]);
 	});
+
+	it.each([
+		["Ingredient 10 mg [Brand]", "Brand", "Ingredient"],
+		["Ingredient 10 mg [[Brand]", "[Brand", "Ingredient"],
+		["Ingredient 10 mg []", "Ingredient 10 mg []", "Ingredient"],
+		["Ingredient 10 mg [x] []", "Ingredient 10 mg [x] []", "Ingredient"],
+		["Ingredient <b>10 mg</b> [Brand &amp; Co]", "Brand & Co", "Ingredient"],
+		["Ingredient <> 10 mg [Brand]", "Brand", "Ingredient <>"],
+	])("preserves RxNorm parsing for %s", async (name, expectedName, expectedIngredient) => {
+		const { searchMedicationEnrichment } = await import("../services/medication-enrichment.js");
+		fetchMock.mockImplementation((url: string) => {
+			if (url.includes("/drugs.json?name=")) {
+				return Promise.resolve(
+					jsonResponse({
+						drugGroup: {
+							conceptGroup: [{ tty: "SBD", conceptProperties: [{ rxcui: "123", name }] }],
+						},
+					})
+				);
+			}
+			if (url.includes("api.fda.gov/drug/ndc.json")) return Promise.resolve(jsonResponse({ results: [] }));
+			if (url.includes("medicines-output-medicines_json-report_en.json")) {
+				return Promise.resolve(jsonResponse([createEmaRow()]));
+			}
+			return Promise.reject(new Error(`Unexpected URL: ${url}`));
+		});
+
+		const response = await searchMedicationEnrichment("Ingredient", 5);
+		expect(response.results.find((result) => result.code === "123")).toMatchObject({
+			name: expectedName,
+			genericName: expectedIngredient,
+		});
+	});
+
+	it.each(["angle brackets", "brand brackets", "whitespace"])(
+		"processes long malformed names with %s without blocking",
+		async (scenario) => {
+			const serviceUrl = new URL("../services/medication-enrichment.ts", import.meta.url).href;
+			const script = `
+			const { enrichMedicationSelection, searchMedicationEnrichment } = await import(${JSON.stringify(serviceUrl)});
+			const scenario = ${JSON.stringify(scenario)};
+			const name = "Ingredient " + (scenario === "angle brackets" ? "<" : "[").repeat(150000);
+			globalThis.fetch = async (url) => ({
+				ok: true,
+				json: async () => {
+					if (url.includes("/drugs.json?")) return {
+						drugGroup: { conceptGroup: [{ tty: "SBD", conceptProperties: [{ rxcui: "123", name }] }] }
+					};
+					if (url.includes("/related.json?")) return {
+						relatedGroup: { conceptGroup: [{ conceptProperties: [{ name: "Ingredient 10 mg tablet" }] }] }
+					};
+					if (url.includes("api.fda.gov")) return { results: [] };
+					return [{ category: "Human", medicine_status: "Authorised", name_of_medicine: "Example", ema_product_number: "EMA-1" }];
+				}
+			});
+			if (scenario === "whitespace") {
+				const value = "Ingredient" + " ".repeat(150000) + "[";
+				const selected = await enrichMedicationSelection({ source: "rxnorm", code: "123", query: "x", name: value });
+				if (selected.selection.genericName !== "Ingredient [") throw new Error("Whitespace handling changed");
+			} else {
+				const response = await searchMedicationEnrichment("Ingredient", 5);
+				const result = response.results.find((item) => item.code === "123");
+				if (result?.name !== name) throw new Error("Unclosed brackets changed");
+			}
+		`;
+			await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+				timeout: 8000,
+			});
+		},
+		12000
+	);
 
 	it("prioritizes results with package sizes before source-only matches", async () => {
 		const { searchMedicationEnrichment } = await import("../services/medication-enrichment.js");

@@ -235,8 +235,25 @@ export class MedicationEnrichmentServiceError extends Error {
 
 function sanitizeText(value: unknown): string | null {
 	if (typeof value !== "string") return null;
-	const trimmed = value
-		.replace(/<[^>]+>/g, " ")
+	const parts: string[] = [];
+	let cursor = 0;
+	let lastEnd = 0;
+	while (cursor < value.length) {
+		const start = value.indexOf("<", cursor);
+		if (start === -1) break;
+		const end = value.indexOf(">", start + 1);
+		if (end === -1) break;
+		if (end === start + 1) {
+			cursor = end;
+			continue;
+		}
+		parts.push(value.slice(lastEnd, start), " ");
+		lastEnd = end + 1;
+		cursor = lastEnd;
+	}
+	parts.push(value.slice(lastEnd));
+	const trimmed = parts
+		.join("")
 		.replace(/&nbsp;/gi, " ")
 		.replace(/&quot;/gi, '"')
 		.replace(/&#039;/gi, "'")
@@ -617,13 +634,22 @@ function deriveMedicationFormFromName(value: string): "capsule" | "tablet" | "li
 	return null;
 }
 
+function findTrailingBracketedBrand(value: string): { start: number; end: number } | null {
+	const end = value.trimEnd().length;
+	if (end < 3 || value[end - 1] !== "]") return null;
+	const previousClosing = value.lastIndexOf("]", end - 2);
+	const start = value.indexOf("[", previousClosing + 1);
+	return start !== -1 && start < end - 2 ? { start, end } : null;
+}
+
 function extractBracketedBrand(value: string): string | null {
-	const match = /\[([^\]]+)\]\s*$/.exec(value);
-	return match?.[1] ? sanitizeText(match[1]) : null;
+	const match = findTrailingBracketedBrand(value);
+	return match ? sanitizeText(value.slice(match.start + 1, match.end - 1)) : null;
 }
 
 function stripBracketedBrand(value: string): string {
-	return value.replace(/\s*\[[^\]]+\]\s*$/, "").trim();
+	const match = findTrailingBracketedBrand(value);
+	return (match ? value.slice(0, match.start) : value).trim();
 }
 
 function extractIngredientName(value: string): string | null {

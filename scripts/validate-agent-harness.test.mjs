@@ -10,7 +10,8 @@ import { validateAgentHarness } from "./validate-agent-harness.mjs";
 
 const execFileAsync = promisify(execFile);
 const SCRIPT_PATH = new URL("./validate-agent-harness.mjs", import.meta.url).pathname;
-const ORCHESTRATOR_AGENTS = [
+const ALL_AGENTS = [
+  "engineering-orchestrator",
   "model-router",
   "fast-task",
   "standard-task",
@@ -20,24 +21,10 @@ const ORCHESTRATOR_AGENTS = [
   "release-manager",
   "project-bot",
 ];
-const ALL_AGENTS = ["engineering-orchestrator", ...ORCHESTRATOR_AGENTS];
-const EXPECTED_AGENT_MODELS = {
-  "engineering-orchestrator": "GPT-6 Luna",
-  "model-router": "GPT-6 Luna",
-  "fast-task": "GPT-6 Luna",
-  "standard-task": "GPT-6 Luna",
-  "complex-task": "GPT-6.1 Sol",
-  "engineering-reviewer": "GPT-6.1 Sol",
-  "testing-manager": "GPT-6 Luna",
-  "release-manager": "GPT-6 Luna",
-  "project-bot": "GPT-6 Luna",
-};
-
 function agentSource(name, attributes = {}, body = `# ${name}\n`) {
   const entries = {
     name,
     description: `Fixture definition for ${name}.`,
-    agents: [],
     ...attributes,
   };
   const frontmatter = Object.entries(entries)
@@ -64,10 +51,9 @@ Send metadata-only GitHub coordination to \`project-bot\`.
 `;
 
   for (const name of ALL_AGENTS) {
-    const attributes = { model: EXPECTED_AGENT_MODELS[name] };
+    const attributes = {};
     let body;
     if (name === "engineering-orchestrator") {
-      attributes.agents = ORCHESTRATOR_AGENTS;
       attributes["user-invocable"] = true;
       body = orchestratorBody;
     }
@@ -94,6 +80,7 @@ Keep one implementation owner and one writer per file set.
 Limit normal parallel fan-out to three independent read-only workers.
 Allow at most one focused repair pass after review.
 Start with the lowest capable tier.
+Copilot-managed agent frontmatter has no supported \`agents\` allowlist; delegation limits are instructions, not runtime-enforced restrictions.
 `;
   await writeFile(path.join(rootDir, "AGENTS.md"), governance);
   await writeFile(
@@ -116,32 +103,23 @@ function assertHasError(errors, expectedText) {
   );
 }
 
-test("accepts a complete non-recursive harness with direct specialist routing", async (testContext) => {
+test("accepts a complete Copilot harness with direct specialist routing and supported frontmatter", async (testContext) => {
   const rootDir = await createValidFixture(testContext);
   assert.deepEqual(await validateAgentHarness({ rootDir }), []);
 });
 
-test("rejects an agent assigned to the wrong model tier", async (testContext) => {
+test("rejects a pinned model so the runtime can select it", async (testContext) => {
   const rootDir = await createValidFixture(testContext);
   await mutate(rootDir, ".github/agents/fast-task.agent.md", (source) =>
-    source.replace("model: GPT-6 Luna", "model: GPT-6.1 Sol"),
+    source.replace(
+      "description: Fixture definition for fast-task.",
+      "description: Fixture definition for fast-task.\nmodel: example-model",
+    ),
   );
 
   assertHasError(
     await validateAgentHarness({ rootDir }),
-    ".github/agents/fast-task.agent.md: model must be GPT-6 Luna",
-  );
-});
-
-test("rejects a medium-reasoning worker assigned to Sol", async (testContext) => {
-  const rootDir = await createValidFixture(testContext);
-  await mutate(rootDir, ".github/agents/standard-task.agent.md", (source) =>
-    source.replace("model: GPT-6 Luna", "model: GPT-6.1 Sol"),
-  );
-
-  assertHasError(
-    await validateAgentHarness({ rootDir }),
-    ".github/agents/standard-task.agent.md: model must be GPT-6 Luna",
+    ".github/agents/fast-task.agent.md: omit model to use runtime model selection",
   );
 });
 
@@ -167,33 +145,18 @@ test("rejects an agent name that does not match its filename", async (testContex
   );
 });
 
-test("discovers additional managed agents and rejects unknown references", async (testContext) => {
+test("rejects unsupported agents frontmatter on Copilot-managed agents", async (testContext) => {
   const rootDir = await createValidFixture(testContext);
-  await writeFile(
-    path.join(rootDir, ".github/agents/additional-worker.agent.md"),
-    agentSource("additional-worker", { agents: ["missing-worker"] }),
+  await mutate(rootDir, ".github/agents/engineering-orchestrator.agent.md", (source) =>
+    source.replace(
+      "description: Fixture definition for engineering-orchestrator.",
+      "description: Fixture definition for engineering-orchestrator.\nagents: ['fast-task']",
+    ),
   );
 
   assertHasError(
     await validateAgentHarness({ rootDir }),
-    "additional-worker.agent.md: agents references unknown managed agent missing-worker",
-  );
-});
-
-test("detects cycles across additional managed agents", async (testContext) => {
-  const rootDir = await createValidFixture(testContext);
-  await writeFile(
-    path.join(rootDir, ".github/agents/worker-a.agent.md"),
-    agentSource("worker-a", { agents: ["worker-b"] }),
-  );
-  await writeFile(
-    path.join(rootDir, ".github/agents/worker-b.agent.md"),
-    agentSource("worker-b", { agents: ["worker-a"] }),
-  );
-
-  assertHasError(
-    await validateAgentHarness({ rootDir }),
-    "agent delegation graph: cycle detected: worker-a -> worker-b -> worker-a",
+    ".github/agents/engineering-orchestrator.agent.md: agents frontmatter is unsupported for VS Code Copilot agent files",
   );
 });
 
@@ -224,27 +187,18 @@ test("validates every managed skill folder name and description", async (testCon
   assertHasError(errors, "broken-skill/SKILL.md: frontmatter description must be a non-empty string");
 });
 
-test("rejects missing or extra orchestrator delegation targets", async (testContext) => {
-  const rootDir = await createValidFixture(testContext);
-  await mutate(rootDir, ".github/agents/engineering-orchestrator.agent.md", (source) =>
-    source.replace("'engineering-reviewer', ", ""),
-  );
-
-  assertHasError(
-    await validateAgentHarness({ rootDir }),
-    "agents must contain exactly model-router, fast-task, standard-task, complex-task, engineering-reviewer",
-  );
-});
-
-test("rejects recursive leaf delegation", async (testContext) => {
+test("rejects agents frontmatter on worker definitions regardless of value", async (testContext) => {
   const rootDir = await createValidFixture(testContext);
   await mutate(rootDir, ".github/agents/testing-manager.agent.md", (source) =>
-    source.replace("agents: []", "agents: ['standard-task']"),
+    source.replace(
+      "description: Fixture definition for testing-manager.",
+      "description: Fixture definition for testing-manager.\nagents: []",
+    ),
   );
 
   assertHasError(
     await validateAgentHarness({ rootDir }),
-    ".github/agents/testing-manager.agent.md: agents must be [] to prevent recursive delegation",
+    ".github/agents/testing-manager.agent.md: agents frontmatter is unsupported for VS Code Copilot agent files",
   );
 });
 
@@ -325,6 +279,16 @@ for (const relativePath of ["AGENTS.md", ".github/copilot-instructions.md"]) {
       "Start with the complex tier.",
       "must preserve lowest-capable-tier cost control",
     ],
+    [
+      "Copilot-managed agent frontmatter has no supported `agents` allowlist; delegation limits are instructions, not runtime-enforced restrictions.",
+      "Copilot-managed agent frontmatter supports an `agents` allowlist that prevents recursive delegation.",
+      "must describe the unsupported Copilot agents frontmatter",
+    ],
+    [
+      "Copilot-managed agent frontmatter has no supported `agents` allowlist; delegation limits are instructions, not runtime-enforced restrictions.",
+      "Copilot-managed agent frontmatter has no supported `agents` allowlist; delegation limits are enforced runtime restrictions.",
+      "must describe delegation limits as instructions, not runtime restrictions",
+    ],
   ]) {
     test(`${relativePath} preserves ${expectedError}`, async (testContext) => {
       const rootDir = await createValidFixture(testContext);
@@ -359,19 +323,21 @@ test("fallback must keep AGENTS.md canonical", async (testContext) => {
   );
 });
 
-test("the CLI exits non-zero and prints actionable failures", async (testContext) => {
+test("the CLI exits non-zero and prints actionable schema failures", async (testContext) => {
   const rootDir = await createValidFixture(testContext);
   await mutate(rootDir, ".github/agents/complex-task.agent.md", (source) =>
-    source.replace("agents: []", "agents: ['complex-task']"),
+    source.replace(
+      "description: Fixture definition for complex-task.",
+      "description: Fixture definition for complex-task.\nagents: []",
+    ),
   );
 
   await assert.rejects(
     execFileAsync(process.execPath, [SCRIPT_PATH, rootDir]),
     (error) => {
       assert.equal(error.code, 1);
-      assert.match(error.stderr, /Agent harness validation failed with 2 error/);
-      assert.match(error.stderr, /cycle detected: complex-task -> complex-task/);
-      assert.match(error.stderr, /complex-task\.agent\.md: agents must be \[\]/);
+      assert.match(error.stderr, /Agent harness validation failed with 1 error/);
+      assert.match(error.stderr, /complex-task\.agent\.md: agents frontmatter is unsupported/);
       return true;
     },
   );

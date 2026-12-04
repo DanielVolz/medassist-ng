@@ -42,7 +42,7 @@ Core frontend areas:
 - Pages: `frontend/src/pages/`.
 - Shared orchestration: `frontend/src/context/AppContext.tsx`.
 - Domain hooks: `frontend/src/hooks/`.
-- Localization: `frontend/src/i18n/en.json`, `frontend/src/i18n/de.json`.
+- Localization catalogs: `frontend/src/i18n/{en.json,de.json,pt-PT.json,es-ES.json}`; supported app locale IDs are `en-US`, `de-DE`, `pt-PT`, and `es-ES`.
 
 ## Hard Rules
 
@@ -167,7 +167,7 @@ When fixing or reviewing UI that lives behind login or depends on authenticated 
 | Auth/session/OIDC server concerns | `backend/src/plugins/auth.ts`, `backend/src/routes/auth.ts`, `backend/src/routes/oidc.ts` | Frontend-only guards |
 | Frontend pages and UI flows | `frontend/src/pages/**`, `frontend/src/components/**` | Backend presentation code |
 | Frontend orchestration and hooks | `frontend/src/context/**`, `frontend/src/hooks/**` | Backend services/routes |
-| Localization strings | `frontend/src/i18n/en.json`, `frontend/src/i18n/de.json` | Hardcoded user-facing TS/TSX copy |
+| Localization strings | `frontend/src/i18n/{en.json,de.json,pt-PT.json,es-ES.json}` | Hardcoded user-facing TS/TSX copy |
 | E2E tests | `frontend/e2e/**` | Product runtime code |
 | Unit tests | `backend/src/test/**`, `frontend/src/test/**` | Production modules |
 
@@ -256,6 +256,7 @@ Skill files:
 - Implementation work goes through `model-router` to exactly one of `fast-task`, `standard-task`, or `complex-task`; route specialist work directly: testing, release, and project metadata go directly to their specialists.
 - `engineering-reviewer` provides independent engineering review when material risk justifies it.
 - Keep one implementation owner and one writer per file set. Use parallel agents only for independent read-only work, limit normal fan-out to three independent read-only workers. Do not delegate recursively.
+- For VS Code Copilot-managed agents in `.github/agents/`, omit the `agents` frontmatter property: the GitHub Copilot agent schema does not accept `agents`. Routing, fan-out, and no-recursive-delegation rules are instructions, not runtime restrictions; the harness validator checks repository contracts and rejects this unsupported property but does not enforce runtime delegation. Local Codex supports its own agents configuration; `.codex/agents/*.toml` uses a separate harness and is outside this validator.
 - Allow at most one focused repair pass. Escalate only when a focused check fails or evidence expands the risk.
 - Keep one compact task context: objective, controlling files, evidence, falsifying check, and next action. Refresh only changed facts.
 - `release-manager` owns PRs, merges, releases, and workflow monitoring. `testing-manager` owns test design, execution, and test CI triage.
@@ -264,21 +265,21 @@ Skill files:
 - Apply the existing focused-repair and CI-watch bounds. When exhausted, report the exact unresolved blocker, attempted repair or watch, current head, and next owner as incomplete; do not imply success. Continue authorized operational fixes such as draft readiness and base reconciliation without requesting the same authorization again.
 - If a command returns unrelated, stale, or malformed output, do not treat it as execution evidence. Allow at most one discriminating retry, then change the execution session or transport, or use an independent read-only source. Do not interrupt unidentified user jobs or send pager input blindly. Report an evidence gap if no reliable alternative exists.
 
-## Cost-Aware Model Orchestration
+## Task Complexity Routing
 
-This routing policy applies to Codex and GitHub Copilot. Classify the task before choosing a model, agent, or delegation path. Start with the lowest capable tier and escalate only when concrete evidence requires it.
+This routing policy applies to Codex and GitHub Copilot. Classify the task before choosing an agent or delegation path. Start with the lowest capable tier and escalate only when concrete evidence requires it. Let the active runtime select the model and reasoning settings; do not pin them in managed agent definitions.
 
 For implementation work, classify the change through `model-router` before delegating to `fast-task`, `standard-task`, or `complex-task`. Route testing, release, and project-metadata work directly to their specialists without a generic tier hop. Read-only discovery and small governance edits may use the fast tier directly when no specialist action is required.
 
-| Tier | Model | Use for | Required agent role |
-|---|---|---|---|
-| Fast | `GPT-6 Luna` (low reasoning) | Targeted questions, read-only lookups, one-file copy or documentation edits, formatting, and deterministic commands | `fast-task` |
-| Standard | `GPT-6 Luna` (medium reasoning) | Normal bug fixes, small multi-file changes, and routine refactors | `standard-task` |
-| Complex | `GPT-6.1 Sol` (high reasoning) | Data migrations, auth/security, production incidents, multi-domain behavior changes, architecture decisions, difficult root-cause analysis, or a scoped failure after one standard-tier attempt | `complex-task` |
+| Tier | Use for | Required agent role |
+|---|---|---|
+| Fast | Targeted questions, read-only lookups, one-file copy or documentation edits, formatting, and deterministic commands | `fast-task` |
+| Standard | Normal bug fixes, small multi-file changes, and routine refactors | `standard-task` |
+| Complex | Data migrations, auth/security, production incidents, multi-domain behavior changes, architecture decisions, difficult root-cause analysis, or a scoped failure after one standard-tier attempt | `complex-task` |
 
 - Do not choose the complex tier merely because a task is broad, unfamiliar, or inconvenient. Split independent work first and keep each slice at the lowest viable tier.
 - Escalate exactly one tier when the current tier cannot establish a safe path, a focused check fails, or new evidence expands the scope. Record the evidence in the handoff; do not silently retry on an expensive model.
-- Managed Copilot agent frontmatter must use the model mapped to its role above; change the mapping and `scripts/validate-agent-harness.mjs` together. Model selection never relaxes security, testing, approval, or release rules.
+- Model selection never relaxes security, testing, approval, or release rules.
 - PR creation, upstream push, release coordination, and workflow monitoring bypass generic task tiers and run directly through `@release-manager`.
 
 ## GitHub Project And Traceability
@@ -311,5 +312,5 @@ npm run dev:ui
 - `AGENTS.md`: canonical local governance, skill routing, and ownership.
 - `.github/copilot-instructions.md`: committed entry point for Copilot/cloud agents; it should stay short and defer to `AGENTS.md` when present.
 - `.github/skills/*/SKILL.md`: detailed skill rules, read only when triggered.
-- `.github/agents/*.agent.md`: thin Copilot coordinators, workers, and specialists; ignored Spec Kit definitions are local generated integrations.
+- `.github/agents/*.agent.md`: thin VS Code Copilot coordinators, workers, and specialists; use only frontmatter supported by the GitHub Copilot schema. Ignored Spec Kit definitions are local generated integrations.
 - `.codex/agents/*.toml`: local Codex custom-agent definitions; these are intentionally local-only.

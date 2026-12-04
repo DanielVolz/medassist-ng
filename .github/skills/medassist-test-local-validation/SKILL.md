@@ -54,6 +54,6 @@ For Shoutrrr bridge tests/static builds, follow the isolated echo procedure in `
 ```bash
 cd backend && CI=true npm run test:run -- src/test/example.test.ts
 cd frontend && CI=true npm run test:run -- src/test/example.test.tsx
-cd frontend && CI=true PLAYWRIGHT_HTML_OPEN=never npm run test:e2e -- frontend/e2e/example.spec.ts
+cd frontend && CI=true PLAYWRIGHT_HTML_OPEN=never npm run test:e2e -- e2e/example.spec.ts
 npm run check
 ```

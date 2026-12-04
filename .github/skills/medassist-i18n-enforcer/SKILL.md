@@ -1,6 +1,6 @@
 ---
 name: medassist-i18n-enforcer
-description: Enforce MedAssist i18n rules so UI copy is always translation-key based for English and German, including equivalent requests phrased in German.
+description: Enforce translation-key-based UI copy across all supported MedAssist locales, including equivalent requests phrased in German.
 ---
 
 # Skill Instructions
@@ -14,12 +14,15 @@ Use this skill when changing frontend UI text, form labels, alerts, dialogs, or 
 - Add or update matching keys in:
   - `frontend/src/i18n/en.json`
   - `frontend/src/i18n/de.json`
+  - `frontend/src/i18n/pt-PT.json`
+  - `frontend/src/i18n/es-ES.json`
+- Preserve locale-specific plural forms and compatible interpolation variables.
 - Keep semantic key naming consistent with existing namespaces.
 
 ## Validation
 
 1. Every new UI string has a key.
-2. English and German entries are both present.
+2. Entries are present in all four catalogs, with locale-appropriate plural forms.
 3. No fallback-to-English hardcoded text remains in JSX.
 
 ## Response Format

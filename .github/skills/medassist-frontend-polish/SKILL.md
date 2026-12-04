@@ -29,7 +29,7 @@ Deliver production-grade visual refinement that feels intentionally designed whi
 - Reuse existing components and patterns first (`ConfirmModal`, `MedicationAvatar`, existing form/button/layout patterns).
 - Do not introduce new global theme systems, font families, or visual identity changes.
 - Do not invent new UX flows, pages, or interaction models unless explicitly requested.
-- Keep frontend text i18n-safe: use `t("...")` and EN/DE keys.
+- Keep frontend text i18n-safe: use `t("...")` and follow `medassist-i18n-enforcer` for all supported locales.
 - Respect accessibility and readability over decorative effects.
 
 ## Allowed Enhancements

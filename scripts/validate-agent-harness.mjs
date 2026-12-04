@@ -20,8 +20,6 @@ const REQUIRED_AGENTS = [
   "release-manager",
   "project-bot",
 ];
-const ORCHESTRATOR_AGENTS = REQUIRED_AGENTS.filter((name) => name !== ORCHESTRATOR);
-const NON_RECURSIVE_AGENTS = ORCHESTRATOR_AGENTS;
 const HIDDEN_INTERNAL_AGENTS = [
   "model-router",
   "fast-task",
@@ -33,17 +31,6 @@ const HIDDEN_INTERNAL_AGENTS = [
   "project-bot",
 ];
 const GENERATED_AGENT_NAMES = new Set(["medassist-feature-orchestrator"]);
-const EXPECTED_AGENT_MODELS = Object.freeze({
-  "engineering-orchestrator": "GPT-6 Luna",
-  "model-router": "GPT-6 Luna",
-  "fast-task": "GPT-6 Luna",
-  "standard-task": "GPT-6 Luna",
-  "complex-task": "GPT-6.1 Sol",
-  "engineering-reviewer": "GPT-6.1 Sol",
-  "testing-manager": "GPT-6 Luna",
-  "release-manager": "GPT-6 Luna",
-  "project-bot": "GPT-6 Luna",
-});
 const execFileAsync = promisify(execFile);
 
 function parseScalar(value, filePath, lineNumber) {
@@ -113,14 +100,6 @@ export function parseFrontmatter(source, filePath = "agent file") {
     attributes,
     body: lines.slice(closingIndex + 1).join("\n"),
   };
-}
-
-function sameMembers(actual, expected) {
-  return (
-    Array.isArray(actual) &&
-    actual.length === expected.length &&
-    expected.every((entry) => actual.includes(entry))
-  );
 }
 
 function requireBodyContract(errors, filePath, body, pattern, message) {
@@ -202,39 +181,6 @@ async function listManagedFiles(rootDir) {
   }
 }
 
-function findDelegationCycles(agents, errors) {
-  const states = new Map();
-  const stack = [];
-  const reportedCycles = new Set();
-
-  function visit(agentName) {
-    states.set(agentName, "visiting");
-    stack.push(agentName);
-
-    const targets = agents.get(agentName)?.attributes.agents ?? [];
-    for (const target of targets) {
-      if (!agents.has(target)) continue;
-      if (states.get(target) === "visiting") {
-        const cycle = [...stack.slice(stack.indexOf(target)), target];
-        const signature = [...new Set(cycle)].sort().join("|");
-        if (!reportedCycles.has(signature)) {
-          reportedCycles.add(signature);
-          errors.push(`agent delegation graph: cycle detected: ${cycle.join(" -> ")}`);
-        }
-      } else if (!states.has(target)) {
-        visit(target);
-      }
-    }
-
-    stack.pop();
-    states.set(agentName, "visited");
-  }
-
-  for (const agentName of agents.keys()) {
-    if (!states.has(agentName)) visit(agentName);
-  }
-}
-
 function validateGovernanceDocument(errors, relativePath, source, { fallback = false } = {}) {
   for (const [agentName, purpose] of [
     ["engineering-orchestrator", "universal engineering coordination"],
@@ -242,7 +188,7 @@ function validateGovernanceDocument(errors, relativePath, source, { fallback = f
     ["testing-manager", "testing ownership"],
     ["release-manager", "release ownership"],
     ["project-bot", "metadata-only GitHub coordination"],
-    ["model-router", "model-tier routing"],
+    ["model-router", "task-complexity routing"],
   ]) {
     if (!source.includes(agentName)) {
       errors.push(`${relativePath}: must name ${agentName} for ${purpose}`);
@@ -267,6 +213,14 @@ function validateGovernanceDocument(errors, relativePath, source, { fallback = f
       /(?:lowest capable|lowest viable)[^.\n]{0,100} tier/i,
       "must preserve lowest-capable-tier cost control",
     ],
+    [
+      /(?:GitHub Copilot agent schema does not accept `agents`|Copilot-managed agent frontmatter has no supported `agents` allowlist)/i,
+      "must describe the unsupported Copilot agents frontmatter",
+    ],
+    [
+      /(?:instructions, not runtime restrictions|instructions, not runtime-enforced restrictions)/i,
+      "must describe delegation limits as instructions, not runtime restrictions",
+    ],
   ]) {
     requireBodyContract(errors, relativePath, source, pattern, message);
   }
@@ -284,7 +238,7 @@ function validateGovernanceDocument(errors, relativePath, source, { fallback = f
 
 export async function validateAgentHarness({ rootDir = process.cwd() } = {}) {
   const errors = [];
-  const agents = new Map();
+  const managedAgents = new Map();
   const discovered = await listManagedFiles(rootDir);
   const requiredAgentPaths = REQUIRED_AGENTS.map(
     (name) => `${AGENT_DIRECTORY}/${name}.agent.md`,
@@ -298,7 +252,7 @@ export async function validateAgentHarness({ rootDir = process.cwd() } = {}) {
 
     try {
       const parsed = parseFrontmatter(source, relativePath);
-      agents.set(expectedName, { ...parsed, relativePath });
+      managedAgents.set(expectedName, { ...parsed, relativePath });
       if (parsed.attributes.name !== expectedName) {
         errors.push(
           `${relativePath}: frontmatter name must be ${expectedName}, received ${String(parsed.attributes.name)}`,
@@ -310,8 +264,11 @@ export async function validateAgentHarness({ rootDir = process.cwd() } = {}) {
       ) {
         errors.push(`${relativePath}: frontmatter description must be a non-empty string`);
       }
-      if (!Array.isArray(parsed.attributes.agents)) {
-        errors.push(`${relativePath}: frontmatter agents must be an array`);
+      if (Object.hasOwn(parsed.attributes, "agents")) {
+        errors.push(`${relativePath}: agents frontmatter is unsupported for VS Code Copilot agent files`);
+      }
+      if (Object.hasOwn(parsed.attributes, "model")) {
+        errors.push(`${relativePath}: omit model to use runtime model selection`);
       }
     } catch (error) {
       errors.push(error.message);
@@ -338,27 +295,11 @@ export async function validateAgentHarness({ rootDir = process.cwd() } = {}) {
     }
   }
 
-  for (const agent of agents.values()) {
-    if (!Array.isArray(agent.attributes.agents)) continue;
-    for (const target of agent.attributes.agents) {
-      if (!agents.has(target)) {
-        errors.push(`${agent.relativePath}: agents references unknown managed agent ${String(target)}`);
-      }
-    }
-  }
-  findDelegationCycles(agents, errors);
-
-  const orchestrator = agents.get(ORCHESTRATOR);
+  const orchestrator = managedAgents.get(ORCHESTRATOR);
   if (orchestrator) {
     if (orchestrator.attributes["user-invocable"] !== true) {
       errors.push(`${orchestrator.relativePath}: user-invocable must be true`);
     }
-    if (!sameMembers(orchestrator.attributes.agents, ORCHESTRATOR_AGENTS)) {
-      errors.push(
-        `${orchestrator.relativePath}: agents must contain exactly ${ORCHESTRATOR_AGENTS.join(", ")}`,
-      );
-    }
-
     requireBodyContract(
       errors,
       orchestrator.relativePath,
@@ -389,28 +330,14 @@ export async function validateAgentHarness({ rootDir = process.cwd() } = {}) {
     );
   }
 
-  for (const agentName of NON_RECURSIVE_AGENTS) {
-    const agent = agents.get(agentName);
-    if (agent && (!Array.isArray(agent.attributes.agents) || agent.attributes.agents.length !== 0)) {
-      errors.push(`${agent.relativePath}: agents must be [] to prevent recursive delegation`);
-    }
-  }
-
   for (const agentName of HIDDEN_INTERNAL_AGENTS) {
-    const agent = agents.get(agentName);
+    const agent = managedAgents.get(agentName);
     if (agent && agent.attributes["user-invocable"] !== false) {
       errors.push(`${agent.relativePath}: user-invocable must be false`);
     }
   }
 
-  for (const [agentName, expectedModel] of Object.entries(EXPECTED_AGENT_MODELS)) {
-    const agent = agents.get(agentName);
-    if (agent && agent.attributes.model !== expectedModel) {
-      errors.push(agent.relativePath + ": model must be " + expectedModel);
-    }
-  }
-
-  const modelRouter = agents.get("model-router");
+  const modelRouter = managedAgents.get("model-router");
   if (modelRouter && (!Array.isArray(modelRouter.attributes.tools) || modelRouter.attributes.tools.length !== 0)) {
     errors.push(`${modelRouter.relativePath}: tools must be [] because the router only classifies work`);
   }

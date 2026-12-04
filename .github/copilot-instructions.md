@@ -11,6 +11,6 @@ This is the portable fallback. When AGENTS.md exists, it is canonical.
 
 ## Routing
 
-Use engineering-orchestrator as the default entry point. Route implementation through model-router to the lowest capable tier. Route specialist work directly: testing to testing-manager, release work to release-manager, and metadata-only GitHub work to project-bot. engineering-reviewer provides independent engineering review for material risk. Keep one implementation owner and one writer per file set, limit normal fan-out to three independent read-only workers, and allow at most one focused repair pass.
+Use engineering-orchestrator as the default entry point. Route implementation through model-router to the lowest capable tier. Route specialist work directly: testing to testing-manager, release work to release-manager, and metadata-only GitHub work to project-bot. engineering-reviewer provides independent engineering review for material risk. Keep one implementation owner and one writer per file set, limit normal fan-out to three independent read-only workers, and allow at most one focused repair pass. Copilot-managed agent frontmatter has no supported `agents` allowlist; ownership and no-recursive-delegation limits are instructions, not runtime-enforced restrictions.
 
 Keep the portable safety baseline: use English for repository artifacts, call frontend APIs through /api/*, preserve SQLite compatibility, validate and surface errors, and never perform remote release operations outside release-manager.

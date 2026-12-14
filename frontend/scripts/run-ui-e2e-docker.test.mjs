@@ -11,14 +11,14 @@ test("builds a pinned Node 22/npm 10 runtime over the matching Playwright browse
 	const plan = createRunnerImagePlan();
 	const dockerfile = readFileSync(plan.dockerfile, "utf8");
 
-	assert.equal(plan.image, "medassist-ui-playwright:v1.65.1-node22.23.5-npm10.9.9");
+	assert.equal(plan.image, "medassist-ui-playwright:v1.66.0-node22.23.5-npm10.9.9");
 	assert.deepEqual(plan.args.slice(0, 3), [
 		"build",
 		"--platform=linux/amd64",
 		"--file",
 	]);
 	assert.match(dockerfile, /FROM node:22\.23\.5-bookworm AS node-runtime/);
-	assert.match(dockerfile, /FROM mcr\.microsoft\.com\/playwright:v1\.65\.1-noble/);
+	assert.match(dockerfile, /FROM mcr\.microsoft\.com\/playwright:v1\.66\.0-noble/);
 	assert.match(dockerfile, /test .*10\.9\.9/);
 });
 
@@ -80,7 +80,7 @@ test("builds shard-specific Docker resources, Playwright selection, and report p
 	assert.ok(first.args.includes("/work/shared/dist:rw,exec"));
 	assert.ok(first.args.includes(`PLAYWRIGHT_OUTPUT_DIR=${first.outputDir}`));
 	assert.ok(first.args.includes(`PLAYWRIGHT_HTML_OUTPUT_DIR=${first.reportDir}`));
-	assert.ok(first.args.includes("medassist-ui-playwright:v1.65.1-node22.23.5-npm10.9.9"));
+	assert.ok(first.args.includes("medassist-ui-playwright:v1.66.0-node22.23.5-npm10.9.9"));
 	assert.ok(first.args.at(-1).includes('test "$(npm --version)" = "10.9.9"'));
 	assert.ok(first.args.at(-1).includes("--shard=1/2 --repeat-each=2"));
 });

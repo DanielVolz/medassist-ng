@@ -341,7 +341,7 @@ are not CI gates. Failure screenshots and videos are diagnostic artifacts only.
 Unrelated frontend changes do not require this editor-specific gate.
 
 The local runner builds a small Linux AMD64 image from the pinned Playwright
-`1.65.1` browser image and Node `22.23.5`/npm `10.9.9`; CI uses Node 22.
+`1.66.0` browser image and Node `22.23.5`/npm `10.9.9`; CI uses Node 22.
 Keep the browser image version aligned with the exact `@playwright/test` version
 in `frontend/package.json`; Playwright requires a matching browser image.
 Each run uses a new result directory under ignored `frontend/test-results/`.

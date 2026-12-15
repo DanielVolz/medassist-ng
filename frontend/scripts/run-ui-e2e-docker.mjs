@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDirectory, "../..");
 const dockerfile = path.join(scriptDirectory, "playwright-ui.Dockerfile");
-const image = "medassist-ui-playwright:v1.65.1-node22.23.5-npm10.9.9";
+const image = "medassist-ui-playwright:v1.66.0-node22.23.5-npm10.9.9";
 const usage =
 	"Usage: npm run test:e2e:ui:docker -- [--shards=N] [--repeat-each=N] [--no-cache]";
 

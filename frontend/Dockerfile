@@ -38,7 +38,7 @@ RUN npm run build
 # -----------------------------------------------------------------------------
 # Stage 2: Production Runtime (nginx unprivileged)
 # -----------------------------------------------------------------------------
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runner
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runner
 
 # Redirect envsubst output to /tmp (writable under read_only: true)
 # and update nginx main config to include from there instead of /etc/nginx/conf.d/

@@ -20,7 +20,7 @@
     "test:run": "vitest run"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.4.15",
+    "@biomejs/biome": "2.6.11",
     "typescript": "6.0.3",
     "vitest": "^5.1.2"
   }

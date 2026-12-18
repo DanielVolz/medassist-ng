@@ -224,6 +224,14 @@ function validateLegacyPlaywrightStatus(workflowPath) {
 function validateDependabotAutomergeWorkflow(workflowPath) {
   const workflow = readText(workflowPath);
 
+  if (/^  pull_request_target:/m.test(workflow) || !/^  pull_request:\n/m.test(workflow)) {
+    fail(`${workflowPath} must use pull_request instead of pull_request_target for Dependabot auto-merge.`);
+  }
+
+  if (!workflow.includes("github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'")) {
+    fail(`${workflowPath} must restrict the auto-merge job to Dependabot pull_request events.`);
+  }
+
   if (!/\n\s*schedule:\s*\n(?:\s*#.*\n)*\s*-\s*cron:\s*['"][^'"]+['"]/.test(workflow)) {
     fail(`${workflowPath} must run a scheduled stale Dependabot auto-merge sweep.`);
   }

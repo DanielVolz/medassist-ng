@@ -1,7 +1,9 @@
 name: Dependabot Automerge
 
 on:
-  pull_request_target:
+  # Dependabot PRs originate in this repository; do not use the privileged event
+  # that GitHub blocks by default for public repositories.
+  pull_request:
     types:
       - opened
       - reopened
@@ -24,13 +26,13 @@ permissions:
 
 jobs:
   enable-automerge:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
       - name: Read Dependabot metadata
         id: metadata
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -41,7 +43,7 @@ jobs:
           steps.metadata.outputs.package-ecosystem == 'github_actions') &&
           (contains(steps.metadata.outputs.update-type, 'version-update:semver-minor') ||
           contains(steps.metadata.outputs.update-type, 'version-update:semver-patch'))
-        uses: peter-evans/enable-pull-request-automerge@v3
+        uses: peter-evans/enable-pull-request-automerge@a660677d5469627102a1c1e11409dd063606628d # v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           pull-request-number: ${{ github.event.pull_request.number }}

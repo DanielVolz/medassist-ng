@@ -489,7 +489,8 @@ If a terminal returns unrelated output, follow the bounded fallback in
 
 - README-only PRs emit the required backend, frontend, and Playwright statuses as successful no-op checks; package tests and browser suites run only for relevant source or workflow changes.
 - PR validation is enforced through `.github/workflows/test.yml`, `.github/workflows/e2e.yml`, and `.github/workflows/container-smoke.yml`.
-- Workflow syntax validation is enforced through `.github/workflows/workflow-validation.yml` with `actionlint` on PRs that change workflow files under `.github/workflows/**`.
+- On PRs to `main` that change `.github/workflows/**`, Workflow Validation runs `actionlint` and the release preflight contract tests. Its trigger is the only path filter; do not make `Actionlint` a required check while other PRs skip the workflow.
+- External actions called directly by `.github/workflows/workflow-validation.yml` and `.github/workflows/docker-build.yml` use full upstream commit SHAs with version comments. Verify the commit against the upstream tag when updating a pin.
 - CodeQL scans both `javascript-typescript` source code and GitHub Actions workflow changes under `.github/workflows/**` / `.github/actions/**`.
 - Within product-relevant PRs, required product checks still emit their stable names and report a no-op success when a backend/frontend lane is not relevant inside that product scope.
 - Workflow-only edits run `Workflow Validation / Actionlint` and CodeQL `actions`; Test job filters determine the additional lanes, including smoke for changes to its caller, callee, or Docker publisher.

@@ -7,7 +7,7 @@ import { log } from "../utils/logger.js";
 import { ensureDefaultUser, runAlterMigrations, runDrizzleMigrations } from "./migration-utils.js";
 // Import utilities from focused DB modules (side-effect-free)
 import { ensureDataDirectory, getDbPaths } from "./path-utils.js";
-import { repairOrphanedDoseIds, repairTrailingHyphenDoseIds } from "./repair-utils.js";
+import { repairTrailingHyphenDoseIds } from "./repair-utils.js";
 
 // Re-export all utilities so existing imports from client.ts keep working
 export {
@@ -16,7 +16,6 @@ export {
 	ensureDefaultUser,
 	getDataDir,
 	getDbPaths,
-	repairOrphanedDoseIds,
 	repairTrailingHyphenDoseIds,
 	runAlterMigrations,
 	runDrizzleMigrations,
@@ -141,15 +140,6 @@ async function runMigrations() {
 	}
 	if (trailingResult.errors.length > 0) {
 		trailingResult.errors.forEach((err) => log.error(`[DB] Trailing-hyphen repair error: ${err}`));
-	}
-
-	// Repair orphaned dose tracking IDs from past schedule changes
-	const repairResult = await repairOrphanedDoseIds(client);
-	if (repairResult.repaired > 0) {
-		log.info(`[DB] Repaired ${repairResult.repaired} orphaned dose tracking IDs`);
-	}
-	if (repairResult.errors.length > 0) {
-		repairResult.errors.forEach((err) => log.error(`[DB] Dose repair error: ${err}`));
 	}
 
 	// If auth is disabled, ensure a default user exists (ID=1)

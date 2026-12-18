@@ -25,11 +25,7 @@ const GERMAN_INGREDIENT_NORMALIZATION: Record<string, string> = {
 
 type MedicationEnrichmentSearchSource = "ema" | "rxnorm" | "openfda";
 type MedicationEnrichmentCombinedSource =
-	| MedicationEnrichmentSearchSource
-	| "ema+rxnorm"
-	| "ema+openfda"
-	| "rxnorm+openfda"
-	| "ema+rxnorm+openfda";
+	MedicationEnrichmentSearchSource | "ema+rxnorm" | "ema+openfda" | "rxnorm+openfda" | "ema+rxnorm+openfda";
 
 type MedicationEnrichmentSearchResult = {
 	code: string;

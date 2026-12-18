@@ -502,6 +502,43 @@ test("release preflight rejects Dependabot automerge without a scheduled stale P
   }
 });
 
+test("release preflight rejects Dependabot automerge using pull_request_target", () => {
+  const fixtureRoot = copyFixture();
+  try {
+    const workflowPath = path.join(fixtureRoot, ".github/workflows/dependabot-automerge.yml");
+    const workflow = readFileSync(workflowPath, "utf8")
+      .replace("  pull_request:\n", "  pull_request_target:\n")
+      .replace("github.event_name == 'pull_request'", "github.event_name == 'pull_request_target'");
+    writeFileSync(workflowPath, workflow);
+
+    expectPreflightFailure(
+      fixtureRoot,
+      /\.github\/workflows\/dependabot-automerge\.yml must use pull_request instead of pull_request_target/
+    );
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("release preflight restricts Dependabot automerge to Dependabot pull_request events", () => {
+  const fixtureRoot = copyFixture();
+  try {
+    const workflowPath = path.join(fixtureRoot, ".github/workflows/dependabot-automerge.yml");
+    const workflow = readFileSync(workflowPath, "utf8").replace(
+      "github.event_name == 'pull_request' &&",
+      "github.event_name == 'pull_request_target' &&"
+    );
+    writeFileSync(workflowPath, workflow);
+
+    expectPreflightFailure(
+      fixtureRoot,
+      /\.github\/workflows\/dependabot-automerge\.yml must restrict the auto-merge job to Dependabot pull_request events/
+    );
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
 test("release preflight rejects Dependabot automerge when the scheduled sweep does not run the rebase job", () => {
   const fixtureRoot = copyFixture();
   try {

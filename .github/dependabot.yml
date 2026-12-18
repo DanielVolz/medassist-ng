@@ -33,6 +33,22 @@ updates:
           - "minor"
           - "patch"
 
+  # Shared contracts dev dependencies
+  - package-ecosystem: "npm"
+    directory: "/shared"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:15"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   # Root dev dependencies
   - package-ecosystem: "npm"
     directory: "/"
@@ -64,3 +80,31 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # Container base images. Node major bumps are deliberate: .nvmrc, CI, and
+  # Dockerfiles must move together, so only minor/patch updates are proposed.
+  - package-ecosystem: "docker"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:40"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "docker"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:50"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]

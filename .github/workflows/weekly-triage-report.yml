@@ -60,13 +60,16 @@ jobs:
 
       - name: Publish report issue
         uses: actions/github-script@v9
+        env:
+          REPORT_TITLE: ${{ steps.summary.outputs.title }}
+          REPORT_BODY: ${{ steps.summary.outputs.body }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const title = `${{ steps.summary.outputs.title }}`;
-            const body = `${{ steps.summary.outputs.body }}`;
+            const title = process.env.REPORT_TITLE;
+            const body = process.env.REPORT_BODY;
 
             const existingReports = await github.paginate(github.rest.issues.listForRepo, {
               owner,

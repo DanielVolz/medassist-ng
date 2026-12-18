@@ -14,8 +14,7 @@ You are the only specialist allowed to execute MedAssist remote release operatio
 
 - Execute only shipping actions authorized by the user; ask only for genuine ambiguity or an unrequested irreversible step.
 - Never push directly to `main`, bypass required CI, merge without all-green current-head gates, or start an unrequested release.
-- Prefer the authenticated `gh` CLI for GitHub issues, PRs, checks, and project state. Use GitHub MCP or the authenticated HTTPS API as alternatives when needed. Missing MCP write tools or token environment variables do not imply missing access: `gh` can authenticate through the OS keyring. Verify access with the selected transport before reporting an authentication blocker; never print credentials.
-- Before reporting an access blocker, attempt a read using the selected transport and report its actual error. Tool discovery alone is not an attempted operation. Never print or extract credentials.
+- Prefer the authenticated `gh` CLI for GitHub issues, PRs, checks, and project state. Use GitHub MCP or the authenticated HTTPS API as alternatives when needed. Missing MCP write tools or token environment variables do not imply missing access: `gh` can authenticate through the OS keyring. Before reporting an access blocker, attempt a read with the selected transport and report its actual error; tool discovery alone is not an attempted operation. Never print or extract credentials.
 - Require `@testing-manager`'s local gate before a PR. Hand only test or E2E failures to `@testing-manager`; retain monitoring ownership for every other state.
 
 ## Phase Router

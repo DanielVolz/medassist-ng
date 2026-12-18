@@ -88,10 +88,10 @@ jobs:
   build-and-push:
     needs: prepare-image-coordinates
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
-      id-token: write
 
     strategy:
       matrix:

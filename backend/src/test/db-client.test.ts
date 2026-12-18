@@ -43,7 +43,6 @@ async function loadDbClientModule(options: ClientTestOptions = {}) {
 	const runDrizzleMigrations = vi.fn().mockResolvedValue({ success: true });
 	const runAlterMigrations = vi.fn().mockResolvedValue({ errors: [] });
 	const repairTrailingHyphenDoseIds = vi.fn().mockResolvedValue({ repaired: 0, errors: [] });
-	const repairOrphanedDoseIds = vi.fn().mockResolvedValue({ repaired: 0, errors: [] });
 	const ensureDefaultUser = vi.fn().mockResolvedValue(false);
 
 	vi.doMock("../db/path-utils.js", () => ({
@@ -61,7 +60,6 @@ async function loadDbClientModule(options: ClientTestOptions = {}) {
 
 	vi.doMock("../db/repair-utils.js", () => ({
 		repairTrailingHyphenDoseIds,
-		repairOrphanedDoseIds,
 	}));
 
 	const log = {
@@ -91,7 +89,6 @@ async function loadDbClientModule(options: ClientTestOptions = {}) {
 			runDrizzleMigrations,
 			runAlterMigrations,
 			repairTrailingHyphenDoseIds,
-			repairOrphanedDoseIds,
 			ensureDefaultUser,
 			log,
 			exitSpy,
@@ -138,7 +135,6 @@ describe("db/client bootstrap", () => {
 		expect(mocks.runDrizzleMigrations).toHaveBeenCalledTimes(1);
 		expect(mocks.runAlterMigrations).toHaveBeenCalledTimes(1);
 		expect(mocks.repairTrailingHyphenDoseIds).toHaveBeenCalledTimes(1);
-		expect(mocks.repairOrphanedDoseIds).toHaveBeenCalledTimes(1);
 		expect(mocks.ensureDefaultUser).toHaveBeenCalledWith(expect.anything(), false);
 	});
 

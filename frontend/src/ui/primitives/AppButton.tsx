@@ -2,14 +2,7 @@ import { Button, type ButtonProps } from "@mantine/core";
 import type { MouseEventHandler } from "react";
 
 type AppButtonTone =
-	| "primary"
-	| "secondary"
-	| "ghost"
-	| "danger"
-	| "success"
-	| "warning"
-	| "warningGhost"
-	| "warningOutline";
+	"primary" | "secondary" | "ghost" | "danger" | "success" | "warning" | "warningGhost" | "warningOutline";
 
 interface AppButtonProps extends Omit<ButtonProps, "color" | "variant" | "type" | "onClick"> {
 	form?: string;

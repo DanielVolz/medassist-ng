@@ -9,4 +9,4 @@
 
 export { ensureDefaultUser, runAlterMigrations, runDrizzleMigrations } from "./migration-utils.js";
 export { buildDbUrl, ensureDataDirectory, getDataDir, getDbPaths } from "./path-utils.js";
-export { repairOrphanedDoseIds, repairTrailingHyphenDoseIds } from "./repair-utils.js";
+export { repairTrailingHyphenDoseIds } from "./repair-utils.js";

@@ -489,12 +489,13 @@ If a terminal returns unrelated output, follow the bounded fallback in
 
 - README-only PRs emit the required backend, frontend, and Playwright statuses as successful no-op checks; package tests and browser suites run only for relevant source or workflow changes.
 - PR validation is enforced through `.github/workflows/test.yml`, `.github/workflows/e2e.yml`, and `.github/workflows/container-smoke.yml`.
-- Workflow syntax validation is enforced through `.github/workflows/workflow-validation.yml` with `actionlint` on PRs that change workflow files under `.github/workflows/**`.
+- On PRs to `main` that change `.github/workflows/**`, Workflow Validation runs `actionlint` and the release preflight contract tests. Its trigger is the only path filter; do not make `Actionlint` a required check while other PRs skip the workflow.
+- External actions called directly by `.github/workflows/workflow-validation.yml`, `.github/workflows/docker-build.yml`, and `.github/workflows/dependabot-automerge.yml` use full upstream commit SHAs with version comments. Verify the commit against the upstream tag when updating a pin.
 - CodeQL scans both `javascript-typescript` source code and GitHub Actions workflow changes under `.github/workflows/**` / `.github/actions/**`.
 - Within product-relevant PRs, required product checks still emit their stable names and report a no-op success when a backend/frontend lane is not relevant inside that product scope.
 - Workflow-only edits run `Workflow Validation / Actionlint` and CodeQL `actions`; Test job filters determine the additional lanes, including smoke for changes to its caller, callee, or Docker publisher.
 - Release-relevant PRs call `.github/workflows/container-smoke.yml` through Test DAG dependencies after backend, frontend, and reusable E2E success. No runner polls checks. The stable `Container Smoke` result fails for blocked relevant smoke and explicitly reports a no-op for irrelevant changes.
-- Dependabot auto-merge for safe updates is gated by `.github/workflows/dependabot-automerge.yml` and currently allows `npm`, `npm_and_yarn`, and `github_actions` ecosystems for semver minor/patch updates only.
+- Dependabot auto-merge for safe updates is gated by `.github/workflows/dependabot-automerge.yml` and currently allows `npm`, `npm_and_yarn`, and `github_actions` ecosystems for semver minor/patch updates only. It uses `pull_request` because GitHub blocks `pull_request_target` by default in affected public repositories; the workflow runs no PR code and limits auto-merge to Dependabot-authored requests.
 - The default-branch ruleset requires the stable CodeQL context `Analyze (javascript-typescript)`, so workflow changes must keep the CodeQL job name aligned with that exact required-check context.
 - Docker publishing is handled by `.github/workflows/docker-build.yml`.
 - The reusable container smoke workflow is used in two places:

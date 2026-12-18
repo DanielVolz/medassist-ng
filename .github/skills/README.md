@@ -4,12 +4,9 @@ This directory contains project skills for VS Code Copilot.
 
 Each skill lives in its own folder and must include a `SKILL.md` file.
 
-## Global Rule Reminder
+## Governance
 
-When re-implementing a feature or fix path, remove obsolete/unused code immediately.
-Do not leave dead code behind.
-Also follow the canonical global engineering rules in `AGENTS.md`.
-Use one governance source to avoid duplicated or conflicting policy text.
+`AGENTS.md` is the canonical policy source. Skills hold procedures only; do not copy policy text into them.
 
 ## Skills
 

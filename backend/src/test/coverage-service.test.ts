@@ -181,10 +181,10 @@ describe("buildSharedMedicationOverview", () => {
 		});
 	});
 
-	it("uses amount-based capacity and reports each stock priority", () => {
+	it("reports amount-based stock from the loose amount and each stock priority", () => {
 		const overview = buildSharedMedicationOverview({
 			medications: [
-				medication({ id: 1, name: "Normal", packageType: "bottle", totalPills: 20, looseTablets: 3 }),
+				medication({ id: 1, name: "Normal", packageType: "bottle", totalPills: 20, looseTablets: 18 }),
 				medication({ id: 2, name: "High", packCount: 1, blistersPerPack: 1, pillsPerBlister: 5 }),
 				medication({ id: 3, name: "Empty", packCount: 0, blistersPerPack: 1, pillsPerBlister: 5 }),
 			],
@@ -195,7 +195,7 @@ describe("buildSharedMedicationOverview", () => {
 		expect(
 			overview.map(({ name, capacity, currentStock, priority }) => ({ name, capacity, currentStock, priority }))
 		).toEqual([
-			{ name: "Normal", capacity: 20, currentStock: 20, priority: "normal" },
+			{ name: "Normal", capacity: 20, currentStock: 18, priority: "normal" },
 			{ name: "High", capacity: 5, currentStock: 5, priority: "high" },
 			{ name: "Empty", capacity: 0, currentStock: 0, priority: "out-of-stock" },
 		]);

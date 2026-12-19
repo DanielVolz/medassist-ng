@@ -317,14 +317,15 @@ describe("share link hardening", () => {
 			null,
 		]);
 		expect(schedule.medications[0].blisters.map((blister: { usage: number }) => blister.usage)).toEqual([1, 3]);
-		expect(schedule.medicationOverview[0].daysLeft).toBe(2);
+		// 10 sealed + 10 loose pills at 4 pills per day for Alice
+		expect(schedule.medicationOverview[0].daysLeft).toBe(5);
 
 		const overviewResponse = await app.inject({ method: "GET", url: "/share/abcdef0123456789/overview" });
 		expect(overviewResponse.statusCode, overviewResponse.body).toBe(200);
 		const overview = overviewResponse.json();
 		expect(overview.language).toBe("en-US");
 		expect(JSON.stringify(overview)).not.toContain("Bob");
-		expect(overview.medications[0].daysLeft).toBe(2);
+		expect(overview.medications[0].daysLeft).toBe(5);
 	});
 
 	it("reduces shared overview stock by the aggregate without disclosing the event or anchor", async () => {
@@ -334,7 +335,8 @@ describe("share link hardening", () => {
 		await insertShareToken({ token: "abcdef0123456789" });
 		const response = await app.inject({ method: "GET", url: "/share/abcdef0123456789/overview" });
 		expect(response.statusCode, response.body).toBe(200);
-		expect(response.json().medications[0].currentStock).toBe(8);
+		// 10 sealed + 10 loose pills minus the 1.5 aggregate as-needed effect, floored
+		expect(response.json().medications[0].currentStock).toBe(18);
 		expect(JSON.stringify(response.json())).not.toContain("share-event");
 		expect(JSON.stringify(response.json())).not.toContain("as-needed:share");
 	});

@@ -2909,6 +2909,26 @@ describe("E2E Tests with Real Routes", () => {
 			expect(response.statusCode).toBe(400);
 		});
 
+		it("should return 400 for fractional stockAdjustment that exports could not re-import", async () => {
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Fractional Adjustment Med",
+					blisters: [{ usage: 1, every: 1, start: "2025-01-01T08:00:00.000Z" }],
+				},
+			});
+			const medId = createResponse.json().id;
+
+			const response = await app.inject({
+				method: "PATCH",
+				url: `/medications/${medId}/stock-adjustment`,
+				payload: { stockAdjustment: -2.5 },
+			});
+
+			expect(response.statusCode).toBe(400);
+		});
+
 		it("should return 404 for non-existent medication", async () => {
 			const response = await app.inject({
 				method: "PATCH",

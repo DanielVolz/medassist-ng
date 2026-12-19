@@ -10,6 +10,7 @@ import {
 	normalizeMedicationSchedule,
 	scopeIntakesToTakenBy,
 } from "../utils/scheduler-utils.js";
+import { computeMedicationStoredStock } from "./current-stock.js";
 
 type MedicationRow = typeof medications.$inferSelect;
 type DoseRow = typeof doseTracking.$inferSelect;
@@ -166,9 +167,10 @@ export function buildSharedMedicationOverview(options: {
 		const capacity = computeCapacity(medication);
 		const dailyDoseRate = computeDailyDoseRate(intakes, medication);
 		const takenAmount = computeTakenAmount(medication, schedule.intakes, intakes, dosesByMedication);
+		// Stored stock already contains loose units, stock corrections and the schedule rebase; only the doses
+		// counted for this share's recipient and the as-needed effect are deducted from it.
 		const rawCurrentStock =
-			capacity +
-			(medication.stockAdjustment ?? 0) -
+			computeMedicationStoredStock(medication) -
 			takenAmount -
 			(asNeededStockEffectsMilli?.get(medication.id) ?? 0) / 1000;
 		const currentStock = Math.max(0, Math.floor(rawCurrentStock));

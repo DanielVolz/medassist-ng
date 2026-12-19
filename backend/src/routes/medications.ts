@@ -414,7 +414,7 @@ const stockAdjustmentBodySchema = {
 	type: "object",
 	required: ["stockAdjustment"],
 	properties: {
-		stockAdjustment: { type: "number" },
+		stockAdjustment: { type: "integer" },
 		looseTablets: { type: "integer", minimum: 0 },
 		totalPills: { type: "integer", minimum: 0 },
 		packageAmountValue: { type: "integer", minimum: 0 },
@@ -1248,7 +1248,9 @@ export async function medicationRoutes(app: FastifyInstance) {
 				packageAmountValue?: number;
 				packCount?: number;
 			};
-			if (typeof stockAdjustment !== "number") return reply.badRequest("stockAdjustment must be a number");
+			if (typeof stockAdjustment !== "number" || !Number.isInteger(stockAdjustment)) {
+				return reply.badRequest("stockAdjustment must be an integer");
+			}
 			if (
 				looseTablets !== undefined &&
 				(typeof looseTablets !== "number" || !Number.isInteger(looseTablets) || looseTablets < 0)

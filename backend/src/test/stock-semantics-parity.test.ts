@@ -223,6 +223,30 @@ describe("Stock semantics parity (planner usage vs scheduler)", () => {
 		expect(usageRow.currentPills).toBe(schedulerRow!.medsLeft);
 	});
 
+	it("applies the schedule stock rebase in scheduler reminders like in planner usage", async () => {
+		await setStockMode("manual");
+		const medName = "Rebase Sync";
+		const medicationId = await createMedication({
+			name: medName,
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 10,
+			intakes: [{ usage: 1, every: 1, start: "2026-01-01T08:00:00" }],
+		});
+		await testClient.execute({
+			sql: "UPDATE medications SET schedule_stock_rebase_milli = ? WHERE id = ?",
+			args: [-3000, medicationId],
+		});
+
+		const usageRow = await getUsageRow(app, "2026-01-01T00:00:00.000Z", "2026-01-31T23:59:59.999Z", medName);
+		const lowStock = await getMedicationsNeedingReminderForTests(1, 7, 365, "en-US", "manual");
+		const schedulerRow = lowStock.find((r) => r.name === medName);
+
+		expect(schedulerRow).toBeDefined();
+		expect(usageRow.currentPills).toBe(7);
+		expect(schedulerRow!.medsLeft).toBe(7);
+	});
+
 	it("respects lastStockCorrectionAt cutoff in manual mode by takenAt", async () => {
 		await setStockMode("manual");
 		const medName = "Manual Correction";

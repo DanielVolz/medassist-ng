@@ -99,15 +99,13 @@ export async function calculatePlannerDemandRows(options: PlannerDemandOptions):
 			? looseTablets + stockAdjustment
 			: packCount * blistersPerPack * pillsPerBlister + looseTablets + stockAdjustment;
 
-		const currentStock = isTopical
-			? originalTotalPills
-			: computeMedicationCurrentStock({
-					medication: row,
-					doses: takenDoses,
-					stockCalculationMode,
-					asNeededStockEffectMilli: asNeededEffects.get(row.id) ?? 0,
-					nowMs: now.getTime(),
-				});
+		const currentStock = computeMedicationCurrentStock({
+			medication: row,
+			doses: takenDoses,
+			stockCalculationMode,
+			asNeededStockEffectMilli: asNeededEffects.get(row.id) ?? 0,
+			nowMs: now.getTime(),
+		});
 		const effectivePlannerStart = includeUntilStart ? now : startDate;
 		const usageTotal = isTopical ? 0 : calculateUsageInRange(plannerSchedules, effectivePlannerStart, endDate);
 		const blistersNeeded = pillsPerBlister > 0 ? Math.ceil(usageTotal / pillsPerBlister) : 0;
@@ -120,7 +118,8 @@ export async function calculatePlannerDemandRows(options: PlannerDemandOptions):
 			fullBlisters = 0;
 			loosePills = availableAfterPeriod;
 		} else {
-			const totalConsumedByEnd = originalTotalPills - availableAfterPeriod;
+			// A positive schedule rebase can lift the stock above the structural total.
+			const totalConsumedByEnd = Math.max(0, originalTotalPills - availableAfterPeriod);
 			const looseConsumedByEnd = Math.min(totalConsumedByEnd, looseTablets);
 			const loosePillsRemaining = Math.max(0, looseTablets - looseConsumedByEnd);
 			const blisterPillsConsumed = totalConsumedByEnd - looseConsumedByEnd;

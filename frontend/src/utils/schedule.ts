@@ -184,6 +184,7 @@ export function calculateCoverage(
 				// Early intakes: count future doses already marked as taken.
 				// The cutoff is the later of: last auto-consumed date or stock correction date.
 				// This prevents double-counting (time-based + early-taken) and respects corrections.
+				// Known limitation (#1325): a dose taken early on the correction day can be deducted again when its occurrence passes.
 				const stockCorrectionDateOnly =
 					stockCorrectionCutoff > 0
 						? new Date(

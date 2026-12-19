@@ -117,8 +117,7 @@ function visibleDoseTimestampMs(): number {
 describe("E2E Tests with Real Routes", () => {
 	const refillAfterZeroTitle = "should refill $name correctly after stock correction to zero";
 	const discreteContainerTitle = "should create and return $label type medication";
-	const refillAfterPriorConsumptionTitle =
-		"should refill from the persisted stock baseline after prior consumption for $name";
+	const refillAfterPriorConsumptionTitle = "should refill from the remaining stock after prior consumption for $name";
 	const amountBasedRefillTitle =
 		"should derive amount-based refill counts and decrement prescription remaining refills for $name";
 
@@ -1950,7 +1949,7 @@ describe("E2E Tests with Real Routes", () => {
 			expect(data.newStock.looseTablets).toBe(15); // 5 + 10
 		});
 
-		it("should reset automatic stock baseline on refill so pre-refill dose history no longer reduces current stock", async () => {
+		it("should reset automatic stock baseline on refill so pre-refill dose history is not counted twice", async () => {
 			const createResponse = await app.inject({
 				method: "POST",
 				url: "/medications",
@@ -1971,7 +1970,7 @@ describe("E2E Tests with Real Routes", () => {
 			await testClient.execute({
 				sql: `INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed)
 				      VALUES (?, ?, ?, 0)`,
-				args: [userId, `${medId}-0-${preRefillDoseDateOnlyMs}`, preRefillTakenAtMs],
+				args: [userId, `${medId}-0-${preRefillDoseDateOnlyMs}`, Math.floor(preRefillTakenAtMs / 1000)],
 			});
 
 			const refillResponse = await app.inject({
@@ -2000,8 +1999,180 @@ describe("E2E Tests with Real Routes", () => {
 			expect(usageResponse.statusCode).toBe(200);
 			const med = usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId);
 			expect(med).toBeDefined();
-			expect(med.totalPills).toBe(28);
-			expect(med.currentPills).toBe(28);
+			// Pre-refill intakes consumed the old pack, so only the refilled pack remains.
+			expect(med.totalPills).toBe(14);
+			expect(med.currentPills).toBe(14);
+		});
+
+		it("should add only the refilled amount when scheduled intakes already consumed the previous stock", async () => {
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Depleted Refill",
+					packCount: 1,
+					blistersPerPack: 1,
+					pillsPerBlister: 5,
+					looseTablets: 0,
+					blisters: [{ usage: 1, every: 1, start: "2024-01-01T08:00:00.000Z" }],
+				},
+			});
+			expect(createResponse.statusCode).toBe(200);
+			const medId = createResponse.json().id;
+
+			const refillResponse = await app.inject({
+				method: "POST",
+				url: `/medications/${medId}/refill`,
+				payload: { packsAdded: 1, loosePillsAdded: 0 },
+			});
+
+			expect(refillResponse.statusCode).toBe(200);
+			expect(refillResponse.json().newStock.totalPills).toBe(5);
+
+			const [stored] = (
+				await testClient.execute({
+					sql: "SELECT pack_count, stock_adjustment FROM medications WHERE id = ?",
+					args: [medId],
+				})
+			).rows;
+			expect(Number(stored.pack_count)).toBe(2);
+			expect(Number(stored.stock_adjustment)).toBe(-5);
+		});
+
+		it("should not subtract doses taken ahead of schedule twice after a refill in automatic mode", async () => {
+			const scheduleStart = new Date();
+			scheduleStart.setDate(scheduleStart.getDate() + 10);
+			scheduleStart.setHours(8, 0, 0, 0);
+			const startString = `${scheduleStart.getFullYear()}-${String(scheduleStart.getMonth() + 1).padStart(2, "0")}-${String(scheduleStart.getDate()).padStart(2, "0")}T08:00:00`;
+
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Early Dose Refill",
+					packCount: 1,
+					blistersPerPack: 1,
+					pillsPerBlister: 14,
+					looseTablets: 0,
+					blisters: [{ usage: 1, every: 1, start: startString }],
+				},
+			});
+			expect(createResponse.statusCode).toBe(200);
+			const medId = createResponse.json().id;
+
+			for (let offset = 0; offset < 2; offset += 1) {
+				const doseDay = new Date(
+					scheduleStart.getFullYear(),
+					scheduleStart.getMonth(),
+					scheduleStart.getDate() + offset
+				);
+				await testClient.execute({
+					sql: `INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed)
+					      VALUES (?, ?, ?, 0)`,
+					args: [userId, `${medId}-0-${doseDay.getTime()}`, Math.floor(Date.now() / 1000)],
+				});
+			}
+
+			const refillResponse = await app.inject({
+				method: "POST",
+				url: `/medications/${medId}/refill`,
+				payload: { packsAdded: 1, loosePillsAdded: 0 },
+			});
+
+			expect(refillResponse.statusCode).toBe(200);
+			expect(refillResponse.json().newStock.totalPills).toBe(26);
+
+			const rangeStart = new Date();
+			rangeStart.setDate(rangeStart.getDate() + 1);
+			const rangeEnd = new Date();
+			rangeEnd.setDate(rangeEnd.getDate() + 2);
+			const usageResponse = await app.inject({
+				method: "POST",
+				url: "/medications/usage",
+				payload: { startDate: rangeStart.toISOString(), endDate: rangeEnd.toISOString() },
+			});
+			expect(usageResponse.statusCode).toBe(200);
+			const med = usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId);
+			expect(med.currentPills).toBe(26);
+		});
+
+		it("should keep refilled liquid stock when the edit form saves its unchanged amount fields", async () => {
+			const scheduleStart = new Date();
+			scheduleStart.setDate(scheduleStart.getDate() + 30);
+			const startString = `${scheduleStart.getFullYear()}-${String(scheduleStart.getMonth() + 1).padStart(2, "0")}-${String(scheduleStart.getDate()).padStart(2, "0")}T08:00:00`;
+			const liquid = {
+				name: "Round Trip Syrup",
+				medicationForm: "liquid",
+				packageType: "liquid_container",
+				doseUnit: "ml",
+				blistersPerPack: 1,
+				pillsPerBlister: 1,
+				packageAmountValue: 100,
+				packageAmountUnit: "ml",
+				blisters: [{ usage: 5, every: 1, start: startString }],
+			};
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: { ...liquid, packCount: 1, totalPills: 100, looseTablets: 100 },
+			});
+			expect(createResponse.statusCode).toBe(200);
+			const medId = createResponse.json().id;
+
+			const refillResponse = await app.inject({
+				method: "POST",
+				url: `/medications/${medId}/refill`,
+				payload: { packsAdded: 0, loosePillsAdded: 50, quantityAdded: 50 },
+			});
+			expect(refillResponse.statusCode).toBe(200);
+			expect(refillResponse.json().newStock.totalPills).toBe(150);
+
+			// The edit form derives bottles x amount per bottle for both amount fields.
+			const saveResponse = await app.inject({
+				method: "PUT",
+				url: `/medications/${medId}`,
+				payload: { ...liquid, packCount: 2, totalPills: 200, looseTablets: 200 },
+			});
+			expect(saveResponse.statusCode).toBe(200);
+
+			const stored = (await app.inject({ method: "GET", url: "/medications" }))
+				.json()
+				.find((item: Record<string, unknown>) => item.id === medId);
+			expect(stored.stockAdjustment).toBe(-50);
+			expect(stored.looseTablets + stored.stockAdjustment).toBe(150);
+		});
+
+		it("should reject refills of amount-based packages that only state a pack count", async () => {
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Pack Only Syrup",
+					medicationForm: "liquid",
+					packageType: "liquid_container",
+					doseUnit: "ml",
+					packCount: 1,
+					blistersPerPack: 1,
+					pillsPerBlister: 1,
+					packageAmountValue: 100,
+					packageAmountUnit: "ml",
+					totalPills: 100,
+					looseTablets: 100,
+					blisters: [{ usage: 5, every: 1, start: "2024-01-01T08:00:00.000Z" }],
+				},
+			});
+			expect(createResponse.statusCode).toBe(200);
+			const medId = createResponse.json().id;
+
+			const refillResponse = await app.inject({
+				method: "POST",
+				url: `/medications/${medId}/refill`,
+				payload: { packsAdded: 1, loosePillsAdded: 0, quantityAdded: 0 },
+			});
+
+			expect(refillResponse.statusCode).toBe(400);
+			const history = await app.inject({ method: "GET", url: `/medications/${medId}/refills` });
+			expect(history.json()).toEqual([]);
 		});
 
 		it("should reset manual stock baseline on refill for liquid_container packages before later dose tracking", async () => {
@@ -2036,18 +2207,19 @@ describe("E2E Tests with Real Routes", () => {
 			await testClient.execute({
 				sql: `INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed)
 				      VALUES (?, ?, ?, 0)`,
-				args: [userId, `${medId}-0-${preRefillDoseDateOnlyMs}`, preRefillTakenAtMs],
+				args: [userId, `${medId}-0-${preRefillDoseDateOnlyMs}`, Math.floor(preRefillTakenAtMs / 1000)],
 			});
 
 			const refillResponse = await app.inject({
 				method: "POST",
 				url: `/medications/${medId}/refill`,
-				payload: { packsAdded: 1, loosePillsAdded: 5, quantityAdded: 5 },
+				payload: { packsAdded: 1, loosePillsAdded: 10, quantityAdded: 10 },
 			});
 
 			expect(refillResponse.statusCode).toBe(200);
 			const refillData = refillResponse.json();
-			expect(refillData.refill.loosePillsAdded).toBe(5);
+			expect(refillData.refill.loosePillsAdded).toBe(10);
+			// The recorded pre-refill dose emptied the container, so only the refilled amount remains.
 			expect(refillData.newStock.totalPills).toBe(10);
 
 			const medsResponse = await app.inject({ method: "GET", url: "/medications" });
@@ -3377,6 +3549,9 @@ describe("E2E Tests with Real Routes", () => {
 	// ---------------------------------------------------------------------------
 
 	describe("Package type handling (blister, bottle, tube, liquid_container)", () => {
+		// Schedules that start in the future leave the stock untouched, so refill totals stay additive.
+		const unconsumedScheduleStart = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+
 		const bottleMedication = {
 			name: "Vitamin D Drops",
 			packageType: "bottle",
@@ -3788,6 +3963,7 @@ describe("E2E Tests with Real Routes", () => {
 				...bottleMedication,
 				totalPills: 100,
 				looseTablets: 20,
+				blisters: [{ usage: 1, every: 1, start: unconsumedScheduleStart }],
 			};
 			const createResponse = await app.inject({
 				method: "POST",
@@ -3826,6 +4002,7 @@ describe("E2E Tests with Real Routes", () => {
 				url: "/medications",
 				payload: {
 					...bottleMedication,
+					blisters: [{ usage: 1, every: 1, start: unconsumedScheduleStart }],
 					prescriptionEnabled: true,
 					prescriptionAuthorizedRefills: 3,
 					prescriptionRemainingRefills: 2,
@@ -3871,12 +4048,12 @@ describe("E2E Tests with Real Routes", () => {
 					looseTablets: 10,
 				},
 				refillPayload: { packsAdded: 0, loosePillsAdded: 100 },
-				expectedVisibleStockBeforeRefill: 10,
+				expectedVisibleStockBeforeRefill: 4,
 				expectedQuantityAdded: 100,
 				expectedResponsePacksAdded: 0,
 				expectedPackCount: 0,
-				expectedLooseTablets: 110,
-				expectedTotalPills: 110,
+				expectedLooseTablets: 104,
+				expectedTotalPills: 104,
 				expectedPersistedTotalPills: 100,
 				expectedStockAdjustment: 0,
 			},
@@ -3890,14 +4067,14 @@ describe("E2E Tests with Real Routes", () => {
 					looseTablets: 0,
 				},
 				refillPayload: { packsAdded: 1, loosePillsAdded: 0 },
-				expectedVisibleStockBeforeRefill: 10,
+				expectedVisibleStockBeforeRefill: 4,
 				expectedQuantityAdded: 10,
 				expectedResponsePacksAdded: 1,
 				expectedPackCount: 2,
 				expectedLooseTablets: 0,
-				expectedTotalPills: 20,
+				expectedTotalPills: 14,
 				expectedPersistedTotalPills: null,
-				expectedStockAdjustment: 0,
+				expectedStockAdjustment: -6,
 			},
 			{
 				name: "liquid_container",
@@ -3911,15 +4088,15 @@ describe("E2E Tests with Real Routes", () => {
 					blisters: [{ usage: 1, every: 1, start: "2025-01-01T08:00:00.000Z" }],
 				},
 				refillPayload: { packsAdded: 1, loosePillsAdded: 100, quantityAdded: 100 },
-				expectedVisibleStockBeforeRefill: 10,
+				expectedVisibleStockBeforeRefill: 4,
 				expectedQuantityAdded: 100,
 				expectedResponsePacksAdded: 1,
 				expectedAmountPerPackage: 100,
 				expectedPackCount: 2,
-				expectedLooseTablets: 110,
-				expectedTotalPills: 110,
-				expectedPersistedTotalPills: 110,
-				expectedStockAdjustment: 0,
+				expectedLooseTablets: 200,
+				expectedTotalPills: 104,
+				expectedPersistedTotalPills: 200,
+				expectedStockAdjustment: -96,
 			},
 		])(refillAfterPriorConsumptionTitle, async (testCase) => {
 			const {
@@ -3954,7 +4131,7 @@ describe("E2E Tests with Real Routes", () => {
 				await testClient.execute({
 					sql: `INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed)
 					      VALUES (?, ?, ?, 0)`,
-					args: [userId, `${medId}-0-${doseDateOnlyMs}`, takenAtMs],
+					args: [userId, `${medId}-0-${doseDateOnlyMs}`, Math.floor(takenAtMs / 1000)],
 				});
 			}
 
@@ -4057,7 +4234,7 @@ describe("E2E Tests with Real Routes", () => {
 			const createResponse = await app.inject({
 				method: "POST",
 				url: "/medications",
-				payload: blisterMedication,
+				payload: { ...blisterMedication, blisters: [{ usage: 1, every: 1, start: unconsumedScheduleStart }] },
 			});
 			const medId = createResponse.json().id;
 

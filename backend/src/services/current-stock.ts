@@ -32,17 +32,20 @@ function getDoseTakenAtMs(dose: DoseRow): number {
 	return new Date(dose.takenAt).getTime();
 }
 
-export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): number {
-	const { medication, doses, stockCalculationMode, asNeededStockEffectMilli = 0, nowMs = Date.now() } = options;
+/** Stock stored on the medication row before scheduled and recorded consumption is applied. */
+function computeMedicationStoredStock(medication: MedicationRow): number {
+	const structuralStock = isAmountBasedPackageType(medication.packageType)
+		? medication.looseTablets
+		: medication.packCount * medication.blistersPerPack * medication.pillsPerBlister + medication.looseTablets;
+	return structuralStock + (medication.stockAdjustment ?? 0) + (medication.scheduleStockRebaseMilli ?? 0) / 1000;
+}
+
+/** Consumption counted against the stored stock since the medication's last stock correction. */
+export function computeMedicationConsumed(options: CurrentStockOptions): number {
+	const { medication, doses, stockCalculationMode, nowMs = Date.now() } = options;
 
 	const schedule = normalizeMedicationSchedule(medication);
 	const intakes = schedule.intakes;
-
-	const baseStock = isAmountBasedPackageType(medication.packageType)
-		? medication.looseTablets + (medication.stockAdjustment ?? 0)
-		: medication.packCount * medication.blistersPerPack * medication.pillsPerBlister +
-			medication.looseTablets +
-			(medication.stockAdjustment ?? 0);
 
 	const relevantDoses = doses.filter((dose) => !dose.dismissed);
 	const stockCorrectionCutoff = medication.lastStockCorrectionAt
@@ -128,10 +131,15 @@ export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): 
 		});
 	}
 
-	return Math.max(
-		0,
-		baseStock + (medication.scheduleStockRebaseMilli ?? 0) / 1000 - consumed - asNeededStockEffectMilli / 1000
-	);
+	return consumed;
+}
+
+export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): number {
+	const { medication, asNeededStockEffectMilli = 0 } = options;
+	const stock =
+		computeMedicationStoredStock(medication) - computeMedicationConsumed(options) - asNeededStockEffectMilli / 1000;
+	// Rounding absorbs floating-point drift from fractional usages, so whole stock is not floored one unit short.
+	return Math.max(0, Math.round(stock * 1_000_000) / 1_000_000);
 }
 
 export function computeMedicationCurrentStock(options: CurrentStockOptions): number {

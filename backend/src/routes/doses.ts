@@ -6,16 +6,12 @@ import { db } from "../db/client.js";
 import { doseTracking, intakeJournal, medications, type shareTokens, userSettings } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import {
-	filterScheduledDoseRows,
-	getActiveAsNeededStockEffectMilli,
-	getAsNeededAnchorDoseIds,
-	isAsNeededAnchorDoseId,
-} from "../services/as-needed-intakes-service.js";
+import { filterScheduledDoseRows, getActiveAsNeededStockEffectMilli } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "../services/current-stock.js";
 import {
 	findDoseTrackingRow,
 	findDoseTrackingRows,
+	hasAsNeededAnchorForDoses,
 	loadTodayDoseDayKeys,
 	markDoseSkippedForUser,
 	markDoseTakenForUser,
@@ -256,7 +252,7 @@ async function validateShareDoseId(
 	doseId: string,
 	today: TodayDoseDayKeys
 ): Promise<boolean> {
-	if (await isAsNeededAnchorDoseId(db, share.userId, doseId)) return false;
+	if (await hasAsNeededAnchorForDoses(share.userId, [doseId])) return false;
 	const medicationById = await loadShareVisibleMedicationMap(share);
 	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById, today);
 }
@@ -360,7 +356,7 @@ async function isDoseOutOfStock(options: {
 }
 
 async function undoDoseSkippedForUser(input: { userId: number; doseId: string }): Promise<boolean | "invalid"> {
-	if (await isAsNeededAnchorDoseId(db, input.userId, input.doseId)) return "invalid";
+	if (await hasAsNeededAnchorForDoses(input.userId, [input.doseId])) return "invalid";
 	const existing = (await findDoseTrackingRows(input.userId, input.doseId)).find((row) => row.dismissed);
 	if (!existing) {
 		return false;
@@ -550,7 +546,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			const userId = await getUserId(request, reply);
 
 			const { doseId } = request.params;
-			if (await isAsNeededAnchorDoseId(db, userId, doseId)) {
+			if (await hasAsNeededAnchorForDoses(userId, [doseId])) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
 
@@ -699,7 +695,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const { doseIds } = parsed.data;
-			if ((await getAsNeededAnchorDoseIds(db, userId, doseIds)).size > 0) {
+			if (await hasAsNeededAnchorForDoses(userId, doseIds)) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
 			const today = await loadTodayDoseDayKeys(userId);

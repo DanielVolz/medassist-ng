@@ -14,7 +14,6 @@ import {
 	filterScheduledDoseRows,
 	getActiveAsNeededStockEffectMilli,
 	getAsNeededAnchorDoseIds,
-	isAsNeededAnchorDoseId,
 } from "./as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "./current-stock.js";
 
@@ -82,6 +81,15 @@ export async function findDoseTrackingRows(
 		.from(doseTracking)
 		.where(and(eq(doseTracking.userId, userId), inArray(doseTracking.doseId, lookupForms)));
 	return rows.sort((a, b) => lookupForms.indexOf(a.doseId) - lookupForms.indexOf(b.doseId));
+}
+
+/**
+ * True when any stored form of one of the doses is the reserved anchor of an as-needed intake. Scheduled
+ * mutations on such a dose are invalid under every ID form, because the lookups they run match the anchor too.
+ */
+export async function hasAsNeededAnchorForDoses(userId: number, doseIds: string[]): Promise<boolean> {
+	const lookupForms = doseIds.flatMap(getDoseIdLookupForms);
+	return (await getAsNeededAnchorDoseIds(db, userId, lookupForms)).size > 0;
 }
 
 export async function findDoseTrackingRow(
@@ -167,7 +175,7 @@ export async function markDoseTakenForUser(input: {
 	today?: TodayDoseDayKeys;
 }): Promise<MarkDoseTakenResult> {
 	const doseId = canonicalizeDoseId(input.doseId);
-	if (await isAsNeededAnchorDoseId(db, input.userId, doseId)) {
+	if (await hasAsNeededAnchorForDoses(input.userId, [doseId])) {
 		return { success: false, code: "INVALID_DOSE", message: "Invalid dose ID" };
 	}
 	const parsedDose = parseDoseId(doseId);
@@ -251,7 +259,7 @@ export async function markDoseSkippedForUser(input: {
 	doseId: string;
 }): Promise<"created" | "updated" | "already_skipped" | "invalid"> {
 	const doseId = canonicalizeDoseId(input.doseId);
-	if (await isAsNeededAnchorDoseId(db, input.userId, doseId)) return "invalid";
+	if (await hasAsNeededAnchorForDoses(input.userId, [doseId])) return "invalid";
 	let existing = await findDoseTrackingRow(input.userId, doseId);
 	if (!existing) {
 		const inserted = await db
@@ -272,7 +280,7 @@ export async function markDoseSkippedForUser(input: {
 }
 
 export async function skipDosesForUser(input: { userId: number; doseIds: string[] }): Promise<SkipDosesResult> {
-	if ((await getAsNeededAnchorDoseIds(db, input.userId, input.doseIds)).size > 0) {
+	if (await hasAsNeededAnchorForDoses(input.userId, input.doseIds)) {
 		return { success: false, code: "INVALID_DOSE", message: "Invalid dose ID" };
 	}
 	let skippedCount = 0;
@@ -334,7 +342,7 @@ export async function skipDosesForUser(input: { userId: number; doseIds: string[
 }
 
 export async function dismissDosesForUser(input: { userId: number; doseIds: string[] }): Promise<DismissDosesResult> {
-	if ((await getAsNeededAnchorDoseIds(db, input.userId, input.doseIds)).size > 0) {
+	if (await hasAsNeededAnchorForDoses(input.userId, input.doseIds)) {
 		return { success: false, code: "INVALID_DOSE", message: "Invalid dose ID" };
 	}
 	let dismissedCount = 0;

@@ -43,7 +43,9 @@ vi.mock("../plugins/auth.js", () => ({
 }));
 
 const { doseRoutes } = await import("../routes/doses.js");
-const { markDoseTakenForUser, skipDosesForUser } = await import("../services/dose-tracking-service.js");
+const { dismissDosesForUser, markDoseTakenForUser, skipDosesForUser } = await import(
+	"../services/dose-tracking-service.js"
+);
 
 const USER_ID = 1;
 const SHARE_TOKEN = "aaaaaaaaaaaaaaaa";
@@ -89,6 +91,34 @@ async function insertDose(doseId: string, state: "taken" | "skipped", markedBy: 
 		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (?, ?, ?, ?, 'manual', ?)",
 		args: [USER_ID, doseId, state === "skipped" ? 1 : 0, state === "skipped" ? 0 : 1_700_000_000, markedBy],
 	});
+}
+
+/** A reserved as-needed anchor row that occupies a scheduled-shaped dose ID, with its event and a journal note. */
+async function insertAsNeededAnchor(doseId: string) {
+	const anchor = await testClient.execute({
+		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source) VALUES (?, ?, 0, 1700000000, 'manual') RETURNING id",
+		args: [USER_ID, doseId],
+	});
+	const anchorId = Number(anchor.rows[0].id);
+	await testClient.execute({
+		sql: "INSERT INTO as_needed_intake_events (event_id, user_id, medication_id, dose_tracking_id, idempotency_key_hash, request_fingerprint, occurred_at, recorded_at, quantity_milli, quantity_unit, stock_effect_milli) VALUES ('anchor-event', ?, ?, ?, 'key', 'fingerprint', 1, 1, 1000, 'pills', 1000)",
+		args: [USER_ID, MEDICATION_ID, anchorId],
+	});
+	await testClient.execute({
+		sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (?, ?, ?, 1700000000, 'anchor note')",
+		args: [USER_ID, anchorId, MEDICATION_ID],
+	});
+}
+
+async function countAnchorRecords() {
+	const result = await testClient.execute(
+		"SELECT (SELECT COUNT(*) FROM dose_tracking) AS doses, (SELECT COUNT(*) FROM as_needed_intake_events) AS events, (SELECT COUNT(*) FROM intake_journal) AS journals"
+	);
+	return {
+		doses: Number(result.rows[0].doses),
+		events: Number(result.rows[0].events),
+		journals: Number(result.rows[0].journals),
+	};
 }
 
 async function readDoseRows() {
@@ -394,6 +424,87 @@ describe("time zone independent dose IDs", () => {
 
 			expect(response.statusCode, response.body).toBe(200);
 			expect(await readDoseRows()).toEqual([]);
+		});
+	});
+	describe("a reserved as-needed anchor occupying the legacy form of a scheduled dose ID", () => {
+		const anchorRoutes = [
+			{ name: "owner take", method: "POST", url: () => "/doses/taken", body: (doseId: string) => ({ doseId }) },
+			{ name: "owner skip", method: "POST", url: () => "/doses/skip", body: (doseId: string) => ({ doseId }) },
+			{
+				name: "owner dismiss",
+				method: "POST",
+				url: () => "/doses/dismiss",
+				body: (doseId: string) => ({ doseIds: [doseId] }),
+			},
+			{
+				name: "owner undo take",
+				method: "DELETE",
+				url: (doseId: string) => `/doses/taken/${encodeURIComponent(doseId)}`,
+			},
+			{
+				name: "owner undo skip",
+				method: "DELETE",
+				url: (doseId: string) => `/doses/skip/${encodeURIComponent(doseId)}`,
+			},
+			{
+				name: "share take",
+				method: "POST",
+				url: () => `/share/${SHARE_TOKEN}/doses`,
+				body: (doseId: string) => ({ doseId }),
+			},
+			{
+				name: "share skip",
+				method: "POST",
+				url: () => `/share/${SHARE_TOKEN}/doses/skip`,
+				body: (doseId: string) => ({ doseId }),
+			},
+			{
+				name: "share unmark",
+				method: "DELETE",
+				url: (doseId: string) => `/share/${SHARE_TOKEN}/doses/${encodeURIComponent(doseId)}`,
+			},
+			{
+				name: "share undo skip",
+				method: "DELETE",
+				url: (doseId: string) => `/share/${SHARE_TOKEN}/doses/skip/${encodeURIComponent(doseId)}`,
+			},
+		] as const;
+
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+			await insertAsNeededAnchor(legacyDoseId(19));
+		});
+
+		it.each(anchorRoutes)(
+			"$name rejects the canonical form and keeps the anchor, its event and its journal",
+			async (route) => {
+				const response = await app.inject({
+					method: route.method,
+					url: route.url(canonicalDoseId(19)),
+					payload: "body" in route ? route.body(canonicalDoseId(19)) : undefined,
+				});
+
+				expect(response.statusCode, response.body).toBe(400);
+				expect(await countAnchorRecords()).toEqual({ doses: 1, events: 1, journals: 1 });
+			}
+		);
+
+		it("rejects a notification take, skip and dismiss with the canonical form", async () => {
+			const take = await markDoseTakenForUser({
+				userId: USER_ID,
+				doseId: canonicalDoseId(19),
+				source: "notification",
+				markedBy: null,
+			});
+			const skip = await skipDosesForUser({ userId: USER_ID, doseIds: [canonicalDoseId(19)] });
+			const dismiss = await dismissDosesForUser({ userId: USER_ID, doseIds: [canonicalDoseId(19)] });
+
+			expect(take).toMatchObject({ success: false, code: "INVALID_DOSE" });
+			expect(skip).toMatchObject({ success: false, code: "INVALID_DOSE" });
+			expect(dismiss).toMatchObject({ success: false, code: "INVALID_DOSE" });
+			expect(await countAnchorRecords()).toEqual({ doses: 1, events: 1, journals: 1 });
 		});
 	});
 });

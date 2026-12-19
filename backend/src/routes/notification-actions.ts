@@ -6,8 +6,12 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { notificationActionGroups, notificationActionTokens, userSettings } from "../db/schema.js";
 import { getTranslations, type Language } from "../i18n/translations.js";
-import { getAsNeededAnchorDoseIds } from "../services/as-needed-intakes-service.js";
-import { loadTodayDoseDayKeys, markDoseTakenForUser, skipDosesForUser } from "../services/dose-tracking-service.js";
+import {
+	hasAsNeededAnchorForDoses,
+	loadTodayDoseDayKeys,
+	markDoseTakenForUser,
+	skipDosesForUser,
+} from "../services/dose-tracking-service.js";
 import {
 	getNotificationActionTokenRecord,
 	isNotificationActionExpired,
@@ -572,7 +576,7 @@ export async function notificationActionRoutes(app: FastifyInstance) {
 				});
 			}
 
-			if ((await getAsNeededAnchorDoseIds(db, record.group.userId, record.doseIds)).size > 0) {
+			if (await hasAsNeededAnchorForDoses(record.group.userId, record.doseIds)) {
 				request.log.warn(
 					buildNotificationActionLogContext(record, { requestedAction: action, code: "INVALID_DOSE" }),
 					"[NotificationActions] Rejected invalid scheduled dose action"

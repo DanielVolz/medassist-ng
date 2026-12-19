@@ -198,7 +198,10 @@ async function autoMarkDueIntakesAsTaken(
 		);
 	const scheduledToday = await filterScheduledDoseRows(db, settings.userId, existingToday);
 	const existingDoseIds = new Set(scheduledToday.map((d) => canonicalizeDoseId(d.doseId)));
-	const reservedAnchorDoseIds = await getAsNeededAnchorDoseIds(db, settings.userId);
+	// Anchors are compared with the canonical dose ID, also when one occupies the legacy form of a scheduled ID.
+	const reservedAnchorDoseIds = new Set(
+		[...(await getAsNeededAnchorDoseIds(db, settings.userId))].map(canonicalizeDoseId)
+	);
 	const trackedDoseRows = await db
 		.select()
 		.from(doseTracking)

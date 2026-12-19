@@ -1050,6 +1050,7 @@
     "title": "Reposición",
     "errors": {
       "failed": "No se pudo guardar la reposición. Inténtalo de nuevo.",
+      "unknown": "Se perdió la conexión, por lo que no está claro si la reposición se guardó. Revisa el inventario actualizado y el historial de reposiciones antes de volver a intentarlo para no registrarla dos veces.",
       "conflict": "El medicamento cambió o no quedan reposiciones de la receta. Recarga e inténtalo de nuevo."
     },
     "packs": "Cajas a añadir",

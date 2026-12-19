@@ -69,7 +69,9 @@ export function useRefill(): UseRefillReturn {
 	// submitting advance it so a response that arrives later can tell it is obsolete.
 	const refillGenerationRef = useRef(0);
 	// Identifies the latest refill history request. Only that request may write the history, so a slow
-	// response for another medication or an earlier refill cannot overwrite a newer one.
+	// response for another medication or an earlier refill cannot overwrite a newer one. Only starting a
+	// replacement load or clearing the state advances it; submitting a refill does not, because a failed
+	// submit must not discard the history that was requested when the medication detail opened.
 	const historyRequestRef = useRef(0);
 	// Same purpose for the stock correction dialog and its submit.
 	const editStockGenerationRef = useRef(0);
@@ -120,12 +122,13 @@ export function useRefill(): UseRefillReturn {
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
 
-	// Load refill history for a medication
-	const loadRefillHistory = useCallback(
-		async (medId: number) => {
+	// Load refill history for a medication. A failed load shows an empty history unless the caller keeps the
+	// history it already shows (a refresh of the same medication while the connection may be down).
+	const requestRefillHistory = useCallback(
+		async (medId: number, keepHistoryOnFailure: boolean) => {
 			historyRequestRef.current += 1;
 			const request = historyRequestRef.current;
-			let history: RefillEntry[] = [];
+			let history: RefillEntry[] | null = null;
 			try {
 				const res = await authFetch(`/api/medications/${medId}/refills`);
 				if (res.ok) {
@@ -133,13 +136,15 @@ export function useRefill(): UseRefillReturn {
 					history = Array.isArray(data) ? data : data.refills || [];
 				}
 			} catch {
-				// A failed load shows an empty history.
+				// Handled below like any other failed load.
 			}
 			if (historyRequestRef.current !== request) return;
-			setRefillHistory(history);
+			if (history === null && keepHistoryOnFailure) return;
+			setRefillHistory(history ?? []);
 		},
 		[authFetch]
 	);
+	const loadRefillHistory = useCallback((medId: number) => requestRefillHistory(medId, false), [requestRefillHistory]);
 
 	const dismissRefillModal = useCallback(() => {
 		refillGenerationRef.current += 1;
@@ -162,8 +167,6 @@ export function useRefill(): UseRefillReturn {
 			refillGenerationRef.current += 1;
 			const generation = refillGenerationRef.current;
 			const isObsolete = () => refillGenerationRef.current !== generation;
-			// A newer refill makes any pending history response stale; its own success reloads the history.
-			historyRequestRef.current += 1;
 			setRefillSaving(true);
 			setRefillError(null);
 			let res: Response;
@@ -180,8 +183,13 @@ export function useRefill(): UseRefillReturn {
 				});
 			} catch {
 				if (isObsolete()) return;
-				setRefillError(t("refill.errors.failed"));
+				// The request may have reached the server before the response was lost, and the endpoint has no
+				// idempotency key, so retrying blindly could record the refill twice. Report the uncertainty and
+				// refresh what the user needs to check; the dialog stays open and nothing is retried.
+				setRefillError(t("refill.errors.unknown"));
 				setRefillSaving(false);
+				loadMeds();
+				await requestRefillHistory(medId, true);
 				return;
 			}
 			if (isObsolete()) {
@@ -207,7 +215,7 @@ export function useRefill(): UseRefillReturn {
 			// Reload refill history
 			await loadRefillHistory(medId);
 		},
-		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, t]
+		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, requestRefillHistory, t]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW

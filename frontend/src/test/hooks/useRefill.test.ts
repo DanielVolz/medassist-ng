@@ -295,19 +295,76 @@ describe("useRefill", () => {
 		expect(mockLoadMeds).not.toHaveBeenCalled();
 	});
 
-	it("reports a network failure while refilling inline", async () => {
-		(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
-		const { result } = renderHook(() => useRefill());
-		act(() => {
-			result.current.openRefillModal();
+	describe("unknown refill outcome after a network failure", () => {
+		const entry = { id: 7, packsAdded: 1, loosePillsAdded: 0, quantityAdded: 10, createdAt: "2024-03-15" };
+
+		it("reports an unknown outcome inline, refreshes meds and history, and keeps the dialog open", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>)
+				.mockRejectedValueOnce(new Error("offline"))
+				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([entry]) });
+			const loadMeds = vi.fn();
+			const { result } = renderHook(() => useRefill());
+			act(() => {
+				result.current.openRefillModal();
+			});
+
+			await act(async () => {
+				await result.current.submitRefill(1, loadMeds);
+			});
+
+			expect(result.current.refillError).toBe("refill.errors.unknown");
+			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
+			expect(loadMeds).toHaveBeenCalledTimes(1);
+			expect(result.current.refillHistory).toEqual([entry]);
+			// One refill POST and one history GET: the refill is never retried automatically.
+			expect(authFetchMock).toHaveBeenCalledTimes(2);
+			expect(authFetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+			expect(authFetchMock.mock.calls[1]?.[0]).toBe("/api/medications/1/refills");
 		});
 
-		await act(async () => {
-			await result.current.submitRefill(1, vi.fn());
+		it("keeps the known history when the refresh fails as well", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>)
+				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([entry]) })
+				.mockRejectedValueOnce(new Error("offline"))
+				.mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			await act(async () => {
+				await result.current.loadRefillHistory(1);
+			});
+			act(() => {
+				result.current.openRefillModal();
+			});
+
+			await act(async () => {
+				await result.current.submitRefill(1, vi.fn());
+			});
+
+			expect(result.current.refillError).toBe("refill.errors.unknown");
+			expect(result.current.refillHistory).toEqual([entry]);
 		});
 
-		expect(result.current.refillError).toBe("refill.errors.failed");
-		expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+		it.each([
+			["409", 409, "refill.errors.conflict"],
+			["500", 500, "refill.errors.failed"],
+		])("keeps the plain error and does not refresh for an HTTP %s rejection", async (_name, status, message) => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status });
+			const loadMeds = vi.fn();
+			const { result } = renderHook(() => useRefill());
+			act(() => {
+				result.current.openRefillModal();
+			});
+
+			await act(async () => {
+				await result.current.submitRefill(1, loadMeds);
+			});
+
+			expect(result.current.refillError).toBe(message);
+			expect(result.current.refillSaving).toBe(false);
+			expect(loadMeds).not.toHaveBeenCalled();
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	describe("refill error lifecycle", () => {
@@ -427,6 +484,7 @@ describe("useRefill", () => {
 			expect(result.current.refillSaving).toBe(false);
 			expect(result.current.showRefillModal).toBe(true);
 			expect(loadMeds).not.toHaveBeenCalled();
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
 		});
 
 		it("does not close or reset the reopened dialog when an obsolete refill succeeds", async () => {
@@ -516,11 +574,13 @@ describe("useRefill", () => {
 			expect(loadMeds).toHaveBeenCalledTimes(1);
 		});
 
-		it("keeps a newer submit saving and its history untouched when an earlier refill's history arrives late", async () => {
+		it("ignores an earlier refill's history once the newer refill's own history load has started", async () => {
 			const olderHistory = [{ id: 1, packsAdded: 1, loosePillsAdded: 0, quantityAdded: 10, createdAt: "2024-03-15" }];
+			const newerHistory = [{ id: 2, packsAdded: 2, loosePillsAdded: 0, quantityAdded: 20, createdAt: "2024-03-16" }];
 			const olderPost = deferFetch();
 			const olderHistoryRequest = deferFetch();
 			const newerPost = deferFetch();
+			const newerHistoryRequest = deferFetch();
 			const { result } = renderHook(() => useRefill());
 			act(() => result.current.openRefillModal());
 			let olderPending: Promise<void> = Promise.resolve();
@@ -535,7 +595,44 @@ describe("useRefill", () => {
 			act(() => result.current.openRefillModal());
 			let newerPending: Promise<void> = Promise.resolve();
 			act(() => {
-				newerPending = result.current.submitRefill(2, vi.fn());
+				newerPending = result.current.submitRefill(1, vi.fn());
+			});
+			await act(async () => {
+				newerPost.resolve({ ok: true });
+			});
+			expect(authFetchMock).toHaveBeenCalledTimes(4);
+
+			await act(async () => {
+				olderHistoryRequest.resolve({ ok: true, json: () => Promise.resolve(olderHistory) });
+				await olderPending;
+			});
+			expect(result.current.refillHistory).toEqual([]);
+
+			await act(async () => {
+				newerHistoryRequest.resolve({ ok: true, json: () => Promise.resolve(newerHistory) });
+				await newerPending;
+			});
+			expect(result.current.refillHistory).toEqual(newerHistory);
+			expect(result.current.refillSaving).toBe(false);
+		});
+
+		it("keeps a newer in-flight submit saving when an earlier refill's history arrives", async () => {
+			const olderHistory = [{ id: 1, packsAdded: 1, loosePillsAdded: 0, quantityAdded: 10, createdAt: "2024-03-15" }];
+			const olderPost = deferFetch();
+			const olderHistoryRequest = deferFetch();
+			deferFetch();
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			let olderPending: Promise<void> = Promise.resolve();
+			act(() => {
+				olderPending = result.current.submitRefill(1, vi.fn());
+			});
+			await act(async () => {
+				olderPost.resolve({ ok: true });
+			});
+			act(() => result.current.openRefillModal());
+			act(() => {
+				void result.current.submitRefill(1, vi.fn());
 			});
 			expect(result.current.refillSaving).toBe(true);
 
@@ -544,22 +641,121 @@ describe("useRefill", () => {
 				await olderPending;
 			});
 
+			// Submitting does not invalidate history requests, so the still-current history is applied.
+			expect(result.current.refillHistory).toEqual(olderHistory);
 			expect(result.current.refillSaving).toBe(true);
-			expect(result.current.refillHistory).toEqual([]);
 			expect(result.current.showRefillModal).toBe(true);
+		});
 
-			// The newer submit finishes normally and reloads the history itself.
-			const newerHistory = [{ id: 2, packsAdded: 2, loosePillsAdded: 0, quantityAdded: 20, createdAt: "2024-03-16" }];
-			const newerHistoryRequest = deferFetch();
-			await act(async () => {
-				newerPost.resolve({ ok: true });
+		describe("history requested when the medication detail opened", () => {
+			const entry = (id: number) => ({
+				id,
+				packsAdded: 1,
+				loosePillsAdded: 0,
+				quantityAdded: 10,
+				createdAt: "2024-03-15",
 			});
-			await act(async () => {
-				newerHistoryRequest.resolve({ ok: true, json: () => Promise.resolve(newerHistory) });
-				await newerPending;
+
+			// Opens the detail history (GET pending), opens the dialog, and starts a refill whose POST is pending.
+			function submitWhileHistoryPending() {
+				const history = deferFetch();
+				const post = deferFetch();
+				const hook = renderHook(() => useRefill());
+				let load: Promise<void> = Promise.resolve();
+				act(() => {
+					load = hook.result.current.loadRefillHistory(1);
+				});
+				act(() => hook.result.current.openRefillModal());
+				let pending: Promise<void> = Promise.resolve();
+				act(() => {
+					pending = hook.result.current.submitRefill(1, vi.fn());
+				});
+				return { ...hook, history, post, load: () => load, pending: () => pending };
+			}
+
+			it.each([
+				["a 409 response", { ok: false, status: 409 }],
+				["a 500 response", { ok: false, status: 500 }],
+			])("still applies it when the refill fails with %s while it is pending", async (_name, failure) => {
+				const { result, history, post, load, pending } = submitWhileHistoryPending();
+
+				await act(async () => {
+					post.resolve(failure);
+					await pending();
+				});
+				expect(result.current.refillError).not.toBeNull();
+
+				await act(async () => {
+					history.resolve({ ok: true, json: () => Promise.resolve([entry(1)]) });
+					await load();
+				});
+
+				expect(result.current.refillHistory).toEqual([entry(1)]);
+				expect(result.current.refillSaving).toBe(false);
+				expect(result.current.showRefillModal).toBe(true);
 			});
-			expect(result.current.refillHistory).toEqual(newerHistory);
-			expect(result.current.refillSaving).toBe(false);
+
+			it("drops it once the history of another medication is requested", async () => {
+				const { result, history, post, load, pending } = submitWhileHistoryPending();
+				const otherHistory = deferFetch();
+				let loadOther: Promise<void> = Promise.resolve();
+				act(() => {
+					loadOther = result.current.loadRefillHistory(2);
+				});
+
+				await act(async () => {
+					post.resolve({ ok: false, status: 500 });
+					await pending();
+				});
+				await act(async () => {
+					history.resolve({ ok: true, json: () => Promise.resolve([entry(1)]) });
+					await load();
+				});
+				expect(result.current.refillHistory).toEqual([]);
+
+				await act(async () => {
+					otherHistory.resolve({ ok: true, json: () => Promise.resolve([entry(2)]) });
+					await loadOther;
+				});
+				expect(result.current.refillHistory).toEqual([entry(2)]);
+			});
+
+			it("drops it when the state is cleared after a failed refill", async () => {
+				const { result, history, post, load, pending } = submitWhileHistoryPending();
+
+				await act(async () => {
+					post.resolve({ ok: false, status: 500 });
+					await pending();
+				});
+				act(() => result.current.clearRefillState());
+				await act(async () => {
+					history.resolve({ ok: true, json: () => Promise.resolve([entry(1)]) });
+					await load();
+				});
+
+				expect(result.current.refillHistory).toEqual([]);
+			});
+
+			it("is replaced by the refresh after a network failure", async () => {
+				const { result, history, post, load, pending } = submitWhileHistoryPending();
+				const refresh = deferFetch();
+
+				await act(async () => {
+					post.reject(new Error("offline"));
+					await Promise.resolve();
+				});
+				await act(async () => {
+					history.resolve({ ok: true, json: () => Promise.resolve([entry(1)]) });
+					await load();
+				});
+				expect(result.current.refillHistory).toEqual([]);
+
+				await act(async () => {
+					refresh.resolve({ ok: true, json: () => Promise.resolve([entry(1), entry(2)]) });
+					await pending();
+				});
+				expect(result.current.refillHistory).toEqual([entry(1), entry(2)]);
+			});
 		});
 	});
 

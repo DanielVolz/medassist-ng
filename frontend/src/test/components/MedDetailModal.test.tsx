@@ -373,7 +373,7 @@ describe("MedDetailModal with refill modal", () => {
 		expect(getRefillDialog()).toBeInTheDocument();
 	});
 
-	it.each(["refill.errors.failed", "refill.errors.conflict"])(
+	it.each(["refill.errors.failed", "refill.errors.conflict", "refill.errors.unknown"])(
 		"shows the refill error %s inside the refill dialog",
 		(message) => {
 			render(<MedDetailModal {...defaultProps} showRefillModal={true} refillError={message} />);

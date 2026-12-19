@@ -1050,6 +1050,7 @@
     "title": "Refill",
     "errors": {
       "failed": "Refill could not be saved. Please try again.",
+      "unknown": "The connection was lost, so it is unclear whether the refill was saved. Check the refreshed stock and refill history before trying again to avoid recording it twice.",
       "conflict": "The medication changed or no prescription refills are left. Reload and try again."
     },
     "packs": "Packs to add",

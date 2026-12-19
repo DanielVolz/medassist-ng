@@ -37,7 +37,7 @@ import {
 } from "../types";
 import { AppButton } from "../ui/primitives/AppButton";
 import { AppTooltip, AppTooltipTrigger } from "../ui/primitives/AppTooltip";
-import { canonicalizeStoredDoseIds, toStoredDoseId } from "../utils/dose-id-aliases";
+import { isSkippedDoseRow, resolveEffectiveDoseRows, toStoredDoseId } from "../utils/dose-id-aliases";
 import { formatDisplayDate, getSystemLocale } from "../utils/formatters";
 import { getIntakeDailyRate, getMedicationIntakes, iterateIntakeOccurrences } from "../utils/intake-schedule";
 import { convertLiquidUsageToMl, type UnitLabelVariant } from "../utils/intake-units";
@@ -356,24 +356,29 @@ export function SharedSchedule() {
 					takenSource?: string;
 					hasJournalNote?: boolean;
 				}>;
-				const canonicalDoseIds = canonicalizeStoredDoseIds(rows.map((d) => d.doseId));
-				rows.forEach((d, index) => {
-					const doseId = canonicalDoseIds[index];
-					if (d.skipped === true || d.dismissed === true) {
+				for (const { doseId, row, skipped, rows: doseRows } of resolveEffectiveDoseRows(rows)) {
+					if (skipped) {
 						dismissed.add(doseId);
 					} else {
 						taken.add(doseId);
-						if (d.takenSource === "automatic") {
+						if (row.takenSource === "automatic") {
 							automatic.add(doseId);
 						}
-						if (Object.hasOwn(d, "markedBy") && d.markedBy !== getExpectedSharedDoseMarker(doseId, data?.takenBy)) {
-							mainAppTaken.add(doseId);
-						}
 					}
-					if (d.hasJournalNote === true) {
+					// A dose counts as taken in the main app when any of its taken rows was not marked by this link.
+					const markedOutsideLink = doseRows.some(
+						(doseRow) =>
+							!isSkippedDoseRow(doseRow) &&
+							Object.hasOwn(doseRow, "markedBy") &&
+							doseRow.markedBy !== getExpectedSharedDoseMarker(doseId, data?.takenBy)
+					);
+					if (markedOutsideLink) {
+						mainAppTaken.add(doseId);
+					}
+					if (doseRows.some((doseRow) => doseRow.hasJournalNote === true)) {
 						journalDoseIds.add(doseId);
 					}
-				});
+				}
 				setTakenDoses(taken);
 				setAutomaticTakenDoses(automatic);
 				setMainAppTakenDoses(mainAppTaken);

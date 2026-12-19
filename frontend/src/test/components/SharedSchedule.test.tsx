@@ -694,6 +694,36 @@ describe("SharedSchedule", () => {
 		});
 	});
 
+	it("shows only the taken state when a taken and a skipped row exist for the same shared dose", async () => {
+		const referenceNow = new Date();
+		referenceNow.setHours(12, 0, 0, 0);
+		vi.spyOn(Date, "now").mockReturnValue(referenceNow.getTime());
+		const sharedData = createSharedDataWithTodayDose(referenceNow);
+		const { fetchMock } = createSharedDoseFetchMock({ sharedData });
+		globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+			if (url === "/api/share/token-123/doses" && (init?.method ?? "GET") === "GET") {
+				return {
+					ok: true,
+					json: async () => ({
+						doses: [
+							{ doseId: sharedData.automaticDoseId, dismissed: true, markedBy: null },
+							{ doseId: sharedData.automaticDoseId, dismissed: false, markedBy: "Max" },
+						],
+					}),
+				};
+			}
+			return fetchMock(url, init);
+		}) as unknown as typeof fetch;
+
+		renderSharedSchedule("/share/token-123");
+
+		fireEvent.click(await screen.findByText("dashboard.schedules.allTaken", { exact: false }));
+
+		await waitFor(() => {
+			expect(screen.getAllByRole("button", { name: "dose.undoAction" })).toHaveLength(1);
+		});
+	});
+
 	it("renders the embedded medication overview on the shared page when enabled", async () => {
 		const sharedData = createSharedDataWithEmbeddedOverview();
 		const currentYear = new Date().getFullYear();

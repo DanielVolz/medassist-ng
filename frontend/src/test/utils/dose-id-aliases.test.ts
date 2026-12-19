@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { canonicalizeStoredDoseIds, toStoredDoseId } from "../../utils/dose-id-aliases";
+import { canonicalizeStoredDoseIds, resolveEffectiveDoseRows, toStoredDoseId } from "../../utils/dose-id-aliases";
 
 const originalTimezone = process.env.TZ;
 
@@ -70,5 +70,46 @@ describe("dose ID aliases", () => {
 		canonicalizeStoredDoseIds([otherCanonicalId, legacyId]);
 
 		expect(toStoredDoseId(`7-0-${Date.UTC(2026, 11, 19)}`)).toBe(legacyId);
+	});
+
+	describe("resolveEffectiveDoseRows", () => {
+		const legacyId = () => `7-0-${new Date(2026, 11, 19).getTime()}`;
+		const canonicalId = `7-0-${Date.UTC(2026, 11, 19)}`;
+
+		it("collapses a legacy and a canonical row to one entry and lets the taken row win over the skipped one", () => {
+			process.env.TZ = "Europe/Berlin";
+			const taken = { doseId: legacyId(), dismissed: false };
+			const skipped = { doseId: canonicalId, dismissed: true };
+
+			const resolved = resolveEffectiveDoseRows([skipped, taken]);
+
+			expect(resolved).toEqual([{ doseId: canonicalId, row: taken, skipped: false, rows: [skipped, taken] }]);
+		});
+
+		it("reports a dose as skipped only when every row of it is skipped", () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const resolved = resolveEffectiveDoseRows([
+				{ doseId: legacyId(), dismissed: true },
+				{ doseId: canonicalId, skipped: true },
+			]);
+
+			expect(resolved).toHaveLength(1);
+			expect(resolved[0]).toMatchObject({ doseId: canonicalId, skipped: true });
+		});
+
+		it("keeps rows of different doses apart", () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const resolved = resolveEffectiveDoseRows([
+				{ doseId: canonicalId, dismissed: false },
+				{ doseId: `7-1-${Date.UTC(2026, 11, 19)}`, dismissed: true },
+			]);
+
+			expect(resolved.map(({ doseId, skipped }) => [doseId, skipped])).toEqual([
+				[canonicalId, false],
+				[`7-1-${Date.UTC(2026, 11, 19)}`, true],
+			]);
+		});
 	});
 });

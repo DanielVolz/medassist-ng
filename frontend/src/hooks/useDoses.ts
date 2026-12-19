@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
 import { useFeedback } from "../context/FeedbackContext";
-import { canonicalizeStoredDoseIds, toStoredDoseId } from "../utils/dose-id-aliases";
+import { resolveEffectiveDoseRows, toStoredDoseId } from "../utils/dose-id-aliases";
 import { log } from "../utils/logger";
 
 export interface UseDosesReturn {
@@ -143,17 +143,15 @@ export function useDoses(options: UseDosesOptions = {}): UseDosesReturn {
 				const sources = new Map<string, "manual" | "automatic">();
 				const dismissed = new Set<string>();
 				const rows: TakenDoseRow[] = data.doses;
-				const canonicalDoseIds = canonicalizeStoredDoseIds(rows.map((d) => d.doseId));
-				rows.forEach((d, index) => {
-					const doseId = canonicalDoseIds[index];
-					if (d.skipped === true || d.dismissed === true) {
+				for (const { doseId, row, skipped } of resolveEffectiveDoseRows(rows)) {
+					if (skipped) {
 						dismissed.add(doseId);
-					} else {
-						taken.add(doseId);
-						timestamps.set(doseId, d.takenAt);
-						sources.set(doseId, d.takenSource === "automatic" ? "automatic" : "manual");
+						continue;
 					}
-				});
+					taken.add(doseId);
+					timestamps.set(doseId, row.takenAt);
+					sources.set(doseId, row.takenSource === "automatic" ? "automatic" : "manual");
+				}
 				setTakenDoses(taken);
 				setTakenDoseTimestamps(timestamps);
 				setTakenDoseSources(sources);

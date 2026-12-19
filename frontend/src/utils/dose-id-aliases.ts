@@ -29,3 +29,41 @@ export function canonicalizeStoredDoseIds(storedDoseIds: Iterable<string>): stri
 export function toStoredDoseId(canonicalDoseId: string): string {
 	return storedDoseIdByCanonicalId.get(canonicalDoseId) ?? canonicalDoseId;
 }
+
+interface StoredDoseRow {
+	doseId: string;
+	skipped?: boolean;
+	dismissed?: boolean;
+}
+
+export function isSkippedDoseRow(row: StoredDoseRow): boolean {
+	return row.skipped === true || row.dismissed === true;
+}
+
+export interface EffectiveDoseRow<T extends StoredDoseRow> {
+	/** Canonical dose ID the rows share. */
+	doseId: string;
+	/** The row that decides the state of the dose: a taken row wins over a skipped sibling. */
+	row: T;
+	skipped: boolean;
+	/** Every stored row of the dose, for flags that hold when any of them is set. */
+	rows: T[];
+}
+
+/**
+ * Resolves the rows of a complete server payload to one entry per canonical dose ID. A legacy and a canonical row
+ * of one dose collapse to the same ID; without a single winner both a taken and a skipped state would render.
+ * Refreshes the stored-ID aliases like `canonicalizeStoredDoseIds`.
+ */
+export function resolveEffectiveDoseRows<T extends StoredDoseRow>(storedRows: T[]): EffectiveDoseRow<T>[] {
+	const canonicalDoseIds = canonicalizeStoredDoseIds(storedRows.map((row) => row.doseId));
+	const rowsByDoseId = new Map<string, T[]>();
+	storedRows.forEach((row, index) => {
+		const doseId = canonicalDoseIds[index];
+		rowsByDoseId.set(doseId, [...(rowsByDoseId.get(doseId) ?? []), row]);
+	});
+	return [...rowsByDoseId].map(([doseId, rows]) => {
+		const row = rows.find((candidate) => !isSkippedDoseRow(candidate)) ?? rows[0];
+		return { doseId, row, skipped: isSkippedDoseRow(row), rows };
+	});
+}

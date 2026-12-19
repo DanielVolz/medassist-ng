@@ -513,6 +513,39 @@ describe("useDoses", () => {
 		}
 	});
 
+	it.each([
+		["a taken legacy row before a skipped canonical row", [false, true]],
+		["a skipped legacy row before a taken canonical row", [true, false]],
+	])("resolves %s of the same dose to the taken state only", async (_title, [legacySkipped, canonicalSkipped]) => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () =>
+					Promise.resolve({
+						doses: [
+							{ doseId: legacyDoseId, takenAt: Date.now(), dismissed: legacySkipped },
+							{ doseId: canonicalDoseId, takenAt: Date.now(), dismissed: canonicalSkipped },
+						],
+					}),
+			});
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+			expect(result.current.dismissedDoses.has(canonicalDoseId)).toBe(false);
+			expect(result.current.skippedDoses.has(canonicalDoseId)).toBe(false);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
 	it("clears dose state when API returns 401", async () => {
 		const mockDoses = {
 			doses: [{ doseId: "dose-1", takenAt: Date.now(), dismissed: false }],

@@ -2611,6 +2611,92 @@ describe("calculateCoverage stockFloor", () => {
 	});
 });
 
+describe("calculateCoverage cutoff on the stock correction day", () => {
+	// Mirrors backend/src/test/current-stock-service.test.ts so the owner and backend calculations cannot drift.
+	const march10 = new Date(2026, 2, 10).getTime();
+	const correctionAt = new Date(2026, 2, 10, 7, 0, 0);
+	const readingTimes = [new Date(2026, 2, 10, 7, 30, 0), new Date(2026, 2, 10, 9, 0, 0)];
+	const earlyDoseId = `1-0-${march10}`;
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	// The 08:00 dose is taken at 06:00. A refill at 07:00 on top of 10 units leaves 20 stored units.
+	function refilledMedication(storedStock: number, correction: Date = correctionAt): Medication {
+		return {
+			id: 1,
+			name: "TestMed",
+			packCount: 0,
+			blistersPerPack: 1,
+			pillsPerBlister: 10,
+			looseTablets: storedStock,
+			lastStockCorrectionAt: correction.toISOString(),
+			takenBy: [],
+			packageType: "blister",
+			blisters: [{ usage: 1, every: 1, start: "2026-03-10T08:00:00" }],
+			updatedAt: correction.toISOString(),
+		};
+	}
+
+	function readStock(
+		med: Medication,
+		now: Date,
+		mode: "automatic" | "manual",
+		takenDoses: Set<string>,
+		takenAt?: Map<string, number>
+	): number {
+		vi.setSystemTime(now);
+		return calculateCoverage([med], [], "en", 7, mode, takenDoses, takenAt).all[0].medsLeft;
+	}
+
+	it("keeps a dose taken before its 08:00 occurrence counted from the correction instant in automatic mode", () => {
+		const med = refilledMedication(20);
+		const takenDoses = new Set([earlyDoseId]);
+
+		expect(readStock(med, correctionAt, "automatic", takenDoses)).toBe(19);
+		for (const now of readingTimes) {
+			expect(readStock(med, now, "automatic", takenDoses)).toBe(19);
+		}
+	});
+
+	it("still deducts an untaken dose at its occurrence after the correction instant", () => {
+		const med = refilledMedication(20);
+
+		expect(readStock(med, correctionAt, "automatic", new Set())).toBe(20);
+		expect(readStock(med, readingTimes[0], "automatic", new Set())).toBe(20);
+		expect(readStock(med, readingTimes[1], "automatic", new Set())).toBe(19);
+	});
+
+	it("does not count a dose whose occurrence precedes the correction instant", () => {
+		const afterOccurrence = new Date(2026, 2, 10, 9, 0, 0);
+		const med = refilledMedication(19, afterOccurrence);
+
+		// The 08:00 occurrence is already counted in the stock a 09:00 correction starts from.
+		expect(readStock(med, afterOccurrence, "automatic", new Set([earlyDoseId]))).toBe(19);
+		expect(readStock(med, new Date(2026, 2, 10, 10, 0, 0), "automatic", new Set([earlyDoseId]))).toBe(19);
+	});
+
+	it("keeps manual mode unchanged: only doses recorded after the correction instant count", () => {
+		const med = refilledMedication(19);
+		const takenEarly = new Map([[earlyDoseId, new Date(2026, 2, 10, 6, 0, 0).getTime()]]);
+		const takenLater = new Map([[earlyDoseId, new Date(2026, 2, 10, 7, 30, 0).getTime()]]);
+
+		for (const now of readingTimes) {
+			expect(readStock(med, now, "manual", new Set([earlyDoseId]), takenEarly)).toBe(19);
+		}
+		expect(readStock(med, readingTimes[1], "manual", new Set([earlyDoseId]), takenLater)).toBe(18);
+	});
+
+	it("keeps an explicit correction after an early dose stable when the occurrence passes", () => {
+		const med = refilledMedication(10);
+
+		for (const now of readingTimes) {
+			expect(readStock(med, now, "automatic", new Set([earlyDoseId]))).toBe(9);
+		}
+	});
+});
+
 describe("getCoverageStockFloor", () => {
 	const entry = (stockFloor: number | undefined): Coverage => ({
 		name: "Med",

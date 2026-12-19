@@ -1,4 +1,10 @@
-import { doseDayKeyToLocalDayStartMs, getDoseDayKeyMs, isCanonicalDoseDayKey } from "@medassist/shared";
+import {
+	canonicalizeDoseId,
+	doseDayKeyToLocalDayStartMs,
+	getDoseDayKeyMs,
+	isCanonicalDoseDayKey,
+	toLegacyDoseId,
+} from "@medassist/shared";
 
 const doseIdPattern = /^(\d+)-(\d+)-(\d+)(?:-(.+))?$/;
 
@@ -46,6 +52,17 @@ export function buildDoseId(
 ): string {
 	const base = `${medicationId}-${intakeIndex}-${dayKeyMs}`;
 	return personSuffix ? `${base}-${personSuffix}` : base;
+}
+
+/**
+ * Every stored form of a scheduled dose: the canonical ID first, then the ID older versions wrote in this
+ * server's time zone. Lookups must match both so rows recorded before the upgrade are found; writes use
+ * the canonical form only. IDs created in another time zone have no recognizable legacy form.
+ */
+export function getDoseIdLookupForms(doseId: string): string[] {
+	const canonicalDoseId = canonicalizeDoseId(doseId);
+	const legacyDoseId = toLegacyDoseId(canonicalDoseId);
+	return legacyDoseId === canonicalDoseId ? [canonicalDoseId] : [canonicalDoseId, legacyDoseId];
 }
 
 /** Day key (UTC midnight) of the calendar date that `now` shows in the given IANA time zone. */

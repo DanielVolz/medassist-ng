@@ -52,4 +52,23 @@ describe("dose ID aliases", () => {
 
 		expect(canonicalizeStoredDoseIds([newYorkLegacyId])).toEqual([newYorkLegacyId]);
 	});
+
+	it("addresses the canonical row when a legacy and a canonical row exist for the same dose", () => {
+		process.env.TZ = "Europe/Berlin";
+		const legacyId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+		const canonicalId = `7-0-${Date.UTC(2026, 11, 19)}`;
+
+		expect(canonicalizeStoredDoseIds([legacyId, canonicalId])).toEqual([canonicalId, canonicalId]);
+		expect(toStoredDoseId(canonicalId)).toBe(canonicalId);
+	});
+
+	it("still aliases a legacy row whose canonical sibling belongs to another dose", () => {
+		process.env.TZ = "Europe/Berlin";
+		const legacyId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+		const otherCanonicalId = `7-1-${Date.UTC(2026, 11, 19)}`;
+
+		canonicalizeStoredDoseIds([otherCanonicalId, legacyId]);
+
+		expect(toStoredDoseId(`7-0-${Date.UTC(2026, 11, 19)}`)).toBe(legacyId);
+	});
 });

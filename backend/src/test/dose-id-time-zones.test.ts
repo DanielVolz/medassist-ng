@@ -43,6 +43,7 @@ vi.mock("../plugins/auth.js", () => ({
 }));
 
 const { doseRoutes } = await import("../routes/doses.js");
+const { markDoseTakenForUser, skipDosesForUser } = await import("../services/dose-tracking-service.js");
 
 const USER_ID = 1;
 const SHARE_TOKEN = "aaaaaaaaaaaaaaaa";
@@ -240,6 +241,159 @@ describe("time zone independent dose IDs", () => {
 			expect(insideWindow.statusCode, insideWindow.body).toBe(200);
 			expect(outsideWindow.statusCode).toBe(400);
 			expect(listed.json().doses.map((dose: { doseId: string }) => dose.doseId)).toEqual([canonicalDoseId(20)]);
+		});
+	});
+
+	describe("rows recorded under the legacy ID by a non-UTC server", () => {
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+		});
+
+		it("derives a different legacy ID, so the scenarios below exercise two forms", () => {
+			expect(legacyDoseId(19)).not.toBe(canonicalDoseId(19));
+		});
+
+		it("reports a legacy taken row as already taken instead of deducting stock twice", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "POST",
+				url: "/doses/taken",
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.json()).toEqual({ success: true, message: "Already marked" });
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: false }]);
+		});
+
+		it("reports a legacy skipped row as already skipped for a canonical take", async () => {
+			await insertDose(legacyDoseId(19), "skipped");
+
+			const response = await app.inject({
+				method: "POST",
+				url: "/doses/taken",
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.statusCode).toBe(409);
+			expect(response.json()).toMatchObject({ code: "ALREADY_SKIPPED" });
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: true }]);
+		});
+
+		it("records new takes under the canonical ID, also when a legacy ID is sent", async () => {
+			const response = await app.inject({ method: "POST", url: "/doses/taken", payload: { doseId: legacyDoseId(19) } });
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: false }]);
+		});
+
+		it("treats a notification action with a legacy ID as already taken after a canonical take", async () => {
+			await insertDose(canonicalDoseId(19), "taken");
+
+			const result = await markDoseTakenForUser({
+				userId: USER_ID,
+				doseId: legacyDoseId(19),
+				source: "notification",
+				markedBy: null,
+			});
+
+			expect(result).toEqual({ success: true, status: "already_taken" });
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: false }]);
+		});
+
+		it("keeps a skipped canonical row when a notification skip carries the legacy ID", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+
+			const result = await skipDosesForUser({ userId: USER_ID, doseIds: [legacyDoseId(19)] });
+
+			expect(result).toEqual({ success: true, skippedCount: 0, alreadySkippedCount: 1, switchedFromTakenCount: 0 });
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: true }]);
+		});
+
+		it("switches a legacy taken row to skipped in place", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+
+			const skip = await app.inject({ method: "POST", url: "/doses/skip", payload: { doseId: canonicalDoseId(19) } });
+			const repeat = await app.inject({ method: "POST", url: "/doses/skip", payload: { doseId: canonicalDoseId(19) } });
+
+			expect(skip.json()).toEqual({ success: true });
+			expect(repeat.json()).toEqual({ success: true, message: "Already skipped" });
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: true }]);
+		});
+
+		it("removes the legacy taken row and the canonical row when undoing a take", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+			await insertDose(canonicalDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/doses/taken/${encodeURIComponent(canonicalDoseId(19))}`,
+			});
+
+			expect(response.statusCode).toBe(200);
+			expect(await readDoseRows()).toEqual([]);
+		});
+
+		it("keeps a legacy skipped row when undoing a take", async () => {
+			await insertDose(legacyDoseId(19), "skipped");
+
+			await app.inject({ method: "DELETE", url: `/doses/taken/${encodeURIComponent(canonicalDoseId(19))}` });
+
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: true }]);
+		});
+
+		it("undoes the skipped row when a taken and a skipped row exist for the dose", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+			await insertDose(canonicalDoseId(19), "skipped");
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/doses/skip/${encodeURIComponent(canonicalDoseId(19))}`,
+			});
+
+			expect(response.statusCode).toBe(200);
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: false }]);
+		});
+
+		it("does not add a taken row beside a legacy skipped row when the share page takes the dose", async () => {
+			await insertDose(legacyDoseId(19), "skipped");
+
+			const response = await app.inject({
+				method: "POST",
+				url: `/share/${SHARE_TOKEN}/doses`,
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: true }]);
+		});
+
+		it("protects a legacy dose taken in the main app from a shared skip", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "POST",
+				url: `/share/${SHARE_TOKEN}/doses/skip`,
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.statusCode).toBe(409);
+			expect(response.json()).toMatchObject({ code: "MAIN_APP_TAKEN" });
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: false }]);
+		});
+
+		it("unmarks a legacy row taken through the share page", async () => {
+			await insertDose(legacyDoseId(19), "taken", "Daniel");
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/share/${SHARE_TOKEN}/doses/${encodeURIComponent(canonicalDoseId(19))}`,
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([]);
 		});
 	});
 });

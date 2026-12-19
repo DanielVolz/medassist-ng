@@ -6,16 +6,21 @@ let storedDoseIdByCanonicalId = new Map<string, string>();
  * Maps dose IDs as stored by the server to the canonical IDs this browser generates. Doses recorded
  * by older versions used local midnight of the recording browser, so only IDs created in this
  * browser's time zone can be recognized. Remembers the stored form for requests that must address
- * an existing record; call it once per complete server payload so stale aliases are dropped.
+ * an existing record, unless the canonical row exists as well. Call it once per complete server
+ * payload so stale aliases are dropped.
  */
 export function canonicalizeStoredDoseIds(storedDoseIds: Iterable<string>): string[] {
+	const stored = [...storedDoseIds];
+	const storedSet = new Set(stored);
 	const aliases = new Map<string, string>();
-	const canonicalDoseIds: string[] = [];
-	for (const storedDoseId of storedDoseIds) {
+	const canonicalDoseIds = stored.map((storedDoseId) => {
 		const canonicalDoseId = canonicalizeDoseId(storedDoseId);
-		if (canonicalDoseId !== storedDoseId) aliases.set(canonicalDoseId, storedDoseId);
-		canonicalDoseIds.push(canonicalDoseId);
-	}
+		// When a canonical row exists as well, requests must address that visible row, not the legacy duplicate.
+		if (canonicalDoseId !== storedDoseId && !storedSet.has(canonicalDoseId)) {
+			aliases.set(canonicalDoseId, storedDoseId);
+		}
+		return canonicalDoseId;
+	});
 	storedDoseIdByCanonicalId = aliases;
 	return canonicalDoseIds;
 }

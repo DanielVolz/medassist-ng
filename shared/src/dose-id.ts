@@ -64,11 +64,27 @@ export function canonicalizeDoseDayKey(dayKeyMs: number): number {
 	return getDoseDayKeyMs(date);
 }
 
-/** Rewrites a legacy dose ID created in the current runtime's time zone to its canonical form. */
-export function canonicalizeDoseId(doseId: string): string {
+function mapDoseIdDayKey(doseId: string, mapDayKey: (dayKeyMs: number) => number): string {
 	const parts = splitDoseId(doseId);
 	if (!parts) return doseId;
 	const dayKeyMs = Number.parseInt(parts.dayKey, 10);
 	if (!Number.isSafeInteger(dayKeyMs)) return doseId;
-	return `${parts.prefix}${canonicalizeDoseDayKey(dayKeyMs)}${parts.suffix}`;
+	return `${parts.prefix}${mapDayKey(dayKeyMs)}${parts.suffix}`;
+}
+
+/** Rewrites a legacy dose ID created in the current runtime's time zone to its canonical form. */
+export function canonicalizeDoseId(doseId: string): string {
+	return mapDoseIdDayKey(doseId, canonicalizeDoseDayKey);
+}
+
+/**
+ * Rewrites a canonical dose ID to the form older versions generated in the current runtime's time zone
+ * (local midnight of the same calendar date). Servers use it to find rows stored before the upgrade.
+ * IDs without a canonical day key are returned unchanged.
+ */
+export function toLegacyDoseId(doseId: string): string {
+	return mapDoseIdDayKey(doseId, (dayKeyMs) => {
+		if (!isCanonicalDoseDayKey(dayKeyMs)) return dayKeyMs;
+		return doseDayKeyToLocalDayStartMs(dayKeyMs);
+	});
 }

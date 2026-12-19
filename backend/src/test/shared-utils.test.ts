@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { getDeliveryError } from "../services/notifications/delivery-result.js";
 import { normalizeDateTime } from "../utils/date-time.js";
-import { buildDoseId, getDoseDayKeyInTimezone, isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
+import {
+	buildDoseId,
+	getDoseDayKeyInTimezone,
+	getDoseIdLookupForms,
+	isFutureDoseDay,
+	parseDoseId,
+} from "../utils/dose-id.js";
 import { escapeHtml, toHtmlText } from "../utils/html.js";
 
 describe("shared backend utility regressions", () => {
@@ -47,6 +53,40 @@ describe("shared backend utility regressions", () => {
 			}
 		}
 	);
+
+	it.each([
+		["Europe/Berlin", 2],
+		["America/New_York", 2],
+		["UTC", 1],
+	])("looks up canonical and server-time-zone legacy dose IDs in %s", (timezone, formCount) => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = timezone;
+		try {
+			const canonical = `7-0-${Date.UTC(2026, 11, 19)}-Anna`;
+			const legacy = `7-0-${new Date(2026, 11, 19).getTime()}-Anna`;
+
+			expect(getDoseIdLookupForms(legacy)).toHaveLength(formCount);
+			expect(getDoseIdLookupForms(canonical)[0]).toBe(canonical);
+			expect(getDoseIdLookupForms(legacy)).toEqual(getDoseIdLookupForms(canonical));
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("does not invent a legacy form for IDs created in another time zone", () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const newYorkLegacy = `7-0-${new Date("2026-12-19T05:00:00.000Z").getTime()}`;
+
+			expect(getDoseIdLookupForms(newYorkLegacy)).toEqual([newYorkLegacy]);
+			expect(getDoseIdLookupForms("as-needed:anchor")).toEqual(["as-needed:anchor"]);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
 
 	it("reads the calendar day of an instant in the requested time zone as a UTC day key", () => {
 		const instant = new Date("2026-12-19T20:00:00.000Z");

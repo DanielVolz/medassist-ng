@@ -5,6 +5,7 @@ import {
 	doseDayKeyToLocalDayStartMs,
 	getDoseDayKeyMs,
 	isCanonicalDoseDayKey,
+	toLegacyDoseId,
 } from "./dose-id.js";
 
 const originalTimezone = process.env.TZ;
@@ -80,6 +81,25 @@ describe("dose day keys", () => {
 			expect(canonicalizeDoseId(`7-1-${legacy}-Anna-Maria`)).toBe(`7-1-${canonical}-Anna-Maria`);
 			expect(canonicalizeDoseId(`7-0-${canonical}`)).toBe(`7-0-${canonical}`);
 			expect(canonicalizeDoseId("as-needed-anchor")).toBe("as-needed-anchor");
+		});
+	});
+
+	it.each(timezones)("round-trips canonical and legacy dose IDs in %s", (timezone) => {
+		withTimezone(timezone, () => {
+			const canonical = `7-1-${Date.UTC(2026, 11, 19)}-Anna-Maria`;
+			const legacy = `7-1-${new Date(2026, 11, 19).getTime()}-Anna-Maria`;
+
+			expect(toLegacyDoseId(canonical)).toBe(legacy);
+			expect(canonicalizeDoseId(legacy)).toBe(canonical);
+		});
+	});
+
+	it("leaves IDs without a canonical day key unchanged when deriving the legacy form", () => {
+		withTimezone("Europe/Berlin", () => {
+			const newYorkLegacy = `7-0-${new Date("2026-12-19T05:00:00.000Z").getTime()}`;
+
+			expect(toLegacyDoseId(newYorkLegacy)).toBe(newYorkLegacy);
+			expect(toLegacyDoseId("as-needed-anchor")).toBe("as-needed-anchor");
 		});
 	});
 

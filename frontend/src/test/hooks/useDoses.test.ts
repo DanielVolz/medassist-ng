@@ -473,6 +473,46 @@ describe("useDoses", () => {
 		}
 	});
 
+	it("undoes the visible canonical row when a legacy duplicate exists for the same dose", async () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			(global.fetch as ReturnType<typeof vi.fn>)
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () =>
+						Promise.resolve({
+							doses: [
+								{ doseId: legacyDoseId, takenAt: Date.now(), dismissed: false },
+								{ doseId: canonicalDoseId, takenAt: Date.now(), dismissed: false },
+							],
+						}),
+				})
+				.mockResolvedValueOnce({ ok: true })
+				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ doses: [] }) });
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+
+			await act(async () => {
+				await result.current.undoDoseTaken(canonicalDoseId);
+			});
+
+			expect(fetch).toHaveBeenCalledWith(
+				`/api/doses/taken/${encodeURIComponent(canonicalDoseId)}`,
+				expect.objectContaining({ method: "DELETE" })
+			);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
 	it("clears dose state when API returns 401", async () => {
 		const mockDoses = {
 			doses: [{ doseId: "dose-1", takenAt: Date.now(), dismissed: false }],

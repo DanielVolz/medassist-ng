@@ -1,4 +1,4 @@
-import { INTAKE_MOODS, normalizeIntakeMood } from "@medassist/shared";
+import { canonicalizeDoseId, INTAKE_MOODS, normalizeIntakeMood } from "@medassist/shared";
 import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -13,7 +13,14 @@ import {
 	isAsNeededAnchorDoseId,
 } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "../services/current-stock.js";
-import { loadUserTimezone, markDoseSkippedForUser, markDoseTakenForUser } from "../services/dose-tracking-service.js";
+import {
+	findDoseTrackingRow,
+	findDoseTrackingRows,
+	loadUserTimezone,
+	markDoseSkippedForUser,
+	markDoseTakenForUser,
+	unmarkDoseTakenForUser,
+} from "../services/dose-tracking-service.js";
 import {
 	getIntakeJournalForDoseEvent,
 	resolveTrackedDoseEventForUser,
@@ -344,12 +351,8 @@ async function isDoseOutOfStock(options: {
 
 async function undoDoseSkippedForUser(input: { userId: number; doseId: string }): Promise<boolean | "invalid"> {
 	if (await isAsNeededAnchorDoseId(db, input.userId, input.doseId)) return "invalid";
-	const [existing] = await db
-		.select()
-		.from(doseTracking)
-		.where(and(eq(doseTracking.userId, input.userId), eq(doseTracking.doseId, input.doseId)));
-
-	if (!existing?.dismissed) {
+	const existing = (await findDoseTrackingRows(input.userId, input.doseId)).find((row) => row.dismissed);
+	if (!existing) {
 		return false;
 	}
 
@@ -541,19 +544,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
 
-			// Check if this dose was dismissed
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, userId), eq(doseTracking.doseId, doseId)));
-
-			if (existing?.dismissed) {
-				// Already dismissed - keep the record as-is
-				// The dose stays dismissed, we just acknowledge the undo request
-			} else {
-				// Not dismissed - delete the record entirely
-				await db.delete(doseTracking).where(and(eq(doseTracking.userId, userId), eq(doseTracking.doseId, doseId)));
-			}
+			// A dismissed record stays as-is; the undo request is acknowledged without removing it
+			await unmarkDoseTakenForUser({ userId, doseId });
 
 			return { success: true };
 		}
@@ -1085,7 +1077,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(400).send({ error: getValidationErrorMessage(parsed.error) });
 			}
 
-			const { doseId } = parsed.data;
+			const doseId = canonicalizeDoseId(parsed.data.doseId);
 			const { share, reason } = await getActiveShareToken(token);
 			if (!share || reason !== "ok") {
 				request.log.warn(
@@ -1130,10 +1122,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			}
 
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+			const existing = await findDoseTrackingRow(share.userId, doseId);
 			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
 				return reply.status(409).send({
 					error: "Dose was already marked as taken in the main app",
@@ -1279,7 +1268,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			}
 
-			const { doseId } = parsed.data;
+			const doseId = canonicalizeDoseId(parsed.data.doseId);
 
 			const { share, reason } = await getActiveShareToken(token);
 			if (!share || reason !== "ok") {
@@ -1326,10 +1315,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			// Check if already marked
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+			const existing = await findDoseTrackingRow(share.userId, doseId);
 
 			if (existing) {
 				if (parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
@@ -1459,10 +1445,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			// Check if this dose was dismissed
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+			const existing = await findDoseTrackingRow(share.userId, doseId);
 
 			const parsedShareDose = parseDoseId(doseId);
 			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
@@ -1482,9 +1465,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			} else {
 				// Not dismissed - delete the record entirely
-				await db
-					.delete(doseTracking)
-					.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+				await unmarkDoseTakenForUser({ userId: share.userId, doseId });
 				request.log.info(
 					`[ShareDose] Dose unmarked via share link: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
 				);

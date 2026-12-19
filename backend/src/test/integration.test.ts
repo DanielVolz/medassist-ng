@@ -399,7 +399,7 @@ describe("Integration Tests", () => {
 			const medId = createRes.json().id;
 
 			// Mark dose
-			const oct17 = new Date(2025, 9, 17).getTime();
+			const oct17 = Date.UTC(2025, 9, 17);
 			await app.inject({
 				method: "POST",
 				url: "/doses/taken",

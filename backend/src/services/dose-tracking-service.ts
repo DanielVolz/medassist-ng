@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { canonicalizeDoseId } from "@medassist/shared";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { doseTracking, medications, userSettings } from "../db/schema.js";
-import { isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
+import { getDoseIdLookupForms, isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
 import { getEffectiveTimezone, normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import {
 	filterScheduledDoseRows,
@@ -56,15 +57,41 @@ export async function loadUserTimezone(userId: number): Promise<string> {
 	return getEffectiveTimezone(settings?.timezone);
 }
 
-async function findDoseTrackingRow(
+/**
+ * Rows for a dose under both its canonical ID and the legacy ID older versions wrote in the server's time
+ * zone, canonical first. Prevents a second row (and a second stock deduction) after an upgrade.
+ */
+export async function findDoseTrackingRows(
+	userId: number,
+	doseId: string
+): Promise<(typeof doseTracking.$inferSelect)[]> {
+	const lookupForms = getDoseIdLookupForms(doseId);
+	const rows = await db
+		.select()
+		.from(doseTracking)
+		.where(and(eq(doseTracking.userId, userId), inArray(doseTracking.doseId, lookupForms)));
+	return rows.sort((a, b) => lookupForms.indexOf(a.doseId) - lookupForms.indexOf(b.doseId));
+}
+
+export async function findDoseTrackingRow(
 	userId: number,
 	doseId: string
 ): Promise<typeof doseTracking.$inferSelect | undefined> {
-	const [existing] = await db
-		.select()
-		.from(doseTracking)
-		.where(and(eq(doseTracking.userId, userId), eq(doseTracking.doseId, doseId)));
+	const [existing] = await findDoseTrackingRows(userId, doseId);
 	return existing;
+}
+
+/** Removes the taken record of a dose; a skipped (dismissed) record is kept. */
+export async function unmarkDoseTakenForUser(input: { userId: number; doseId: string }): Promise<void> {
+	await db
+		.delete(doseTracking)
+		.where(
+			and(
+				eq(doseTracking.userId, input.userId),
+				inArray(doseTracking.doseId, getDoseIdLookupForms(input.doseId)),
+				eq(doseTracking.dismissed, false)
+			)
+		);
 }
 
 async function isDoseOutOfStock(options: { userId: number; doseId: string }): Promise<boolean> {
@@ -126,10 +153,11 @@ export async function markDoseTakenForUser(input: {
 	source: DoseTrackingSource;
 	markedBy?: string | null;
 }): Promise<MarkDoseTakenResult> {
-	if (await isAsNeededAnchorDoseId(db, input.userId, input.doseId)) {
+	const doseId = canonicalizeDoseId(input.doseId);
+	if (await isAsNeededAnchorDoseId(db, input.userId, doseId)) {
 		return { success: false, code: "INVALID_DOSE", message: "Invalid dose ID" };
 	}
-	const parsedDose = parseDoseId(input.doseId);
+	const parsedDose = parseDoseId(doseId);
 	if (!parsedDose) {
 		return {
 			success: false,
@@ -146,7 +174,7 @@ export async function markDoseTakenForUser(input: {
 		};
 	}
 
-	const existing = await findDoseTrackingRow(input.userId, input.doseId);
+	const existing = await findDoseTrackingRow(input.userId, doseId);
 
 	if (existing && !existing.dismissed) {
 		return { success: true, status: "already_taken" };
@@ -164,7 +192,7 @@ export async function markDoseTakenForUser(input: {
 		};
 	}
 
-	const outOfStock = await isDoseOutOfStock({ userId: input.userId, doseId: input.doseId });
+	const outOfStock = await isDoseOutOfStock({ userId: input.userId, doseId });
 	if (outOfStock) {
 		return {
 			success: false,
@@ -176,7 +204,7 @@ export async function markDoseTakenForUser(input: {
 	try {
 		await db.insert(doseTracking).values({
 			userId: input.userId,
-			doseId: input.doseId,
+			doseId,
 			takenAt: new Date(),
 			markedBy: input.markedBy ?? null,
 			takenSource: input.source,
@@ -187,7 +215,7 @@ export async function markDoseTakenForUser(input: {
 			throw error;
 		}
 
-		const concurrentRow = await findDoseTrackingRow(input.userId, input.doseId);
+		const concurrentRow = await findDoseTrackingRow(input.userId, doseId);
 		if (!concurrentRow) {
 			throw error;
 		}
@@ -209,23 +237,23 @@ export async function markDoseSkippedForUser(input: {
 	userId: number;
 	doseId: string;
 }): Promise<"created" | "updated" | "already_skipped" | "invalid"> {
-	if (await isAsNeededAnchorDoseId(db, input.userId, input.doseId)) return "invalid";
-	const inserted = await db
-		.insert(doseTracking)
-		.values({ ...input, markedBy: null, takenAt: new Date(0), dismissed: true })
-		.onConflictDoNothing({ target: [doseTracking.userId, doseTracking.doseId] })
-		.returning({ id: doseTracking.id });
-	if (inserted.length > 0) return "created";
+	const doseId = canonicalizeDoseId(input.doseId);
+	if (await isAsNeededAnchorDoseId(db, input.userId, doseId)) return "invalid";
+	let existing = await findDoseTrackingRow(input.userId, doseId);
+	if (!existing) {
+		const inserted = await db
+			.insert(doseTracking)
+			.values({ userId: input.userId, doseId, markedBy: null, takenAt: new Date(0), dismissed: true })
+			.onConflictDoNothing({ target: [doseTracking.userId, doseTracking.doseId] })
+			.returning({ id: doseTracking.id });
+		if (inserted.length > 0) return "created";
+		existing = await findDoseTrackingRow(input.userId, doseId);
+	}
+	if (!existing) return "already_skipped";
 	const updated = await db
 		.update(doseTracking)
 		.set({ dismissed: true })
-		.where(
-			and(
-				eq(doseTracking.userId, input.userId),
-				eq(doseTracking.doseId, input.doseId),
-				eq(doseTracking.dismissed, false)
-			)
-		)
+		.where(and(eq(doseTracking.id, existing.id), eq(doseTracking.dismissed, false)))
 		.returning({ id: doseTracking.id });
 	return updated.length > 0 ? "updated" : "already_skipped";
 }
@@ -238,7 +266,7 @@ export async function skipDosesForUser(input: { userId: number; doseIds: string[
 	let alreadySkippedCount = 0;
 	let switchedFromTakenCount = 0;
 
-	for (const doseId of input.doseIds) {
+	for (const doseId of input.doseIds.map(canonicalizeDoseId)) {
 		let existing = await findDoseTrackingRow(input.userId, doseId);
 
 		if (!existing) {
@@ -299,7 +327,7 @@ export async function dismissDosesForUser(input: { userId: number; doseIds: stri
 	let dismissedCount = 0;
 	let alreadyTakenCount = 0;
 
-	for (const doseId of input.doseIds) {
+	for (const doseId of input.doseIds.map(canonicalizeDoseId)) {
 		let existing = await findDoseTrackingRow(input.userId, doseId);
 
 		if (!existing) {

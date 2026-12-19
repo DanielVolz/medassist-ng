@@ -72,6 +72,15 @@ function parseImportedImage(base64: string): Buffer {
 	return buffer;
 }
 
+type ImportedDose = ImportData["doseHistory"][number];
+
+function hasImportedDoseJournal(dose: ImportedDose): boolean {
+	return (
+		(typeof dose.journalNote === "string" && dose.journalNote.trim().length > 0) ||
+		normalizeIntakeMood(dose.journalMood) !== null
+	);
+}
+
 function buildImportPreview(
 	importData: ImportData,
 	currentData: {
@@ -83,11 +92,7 @@ function buildImportPreview(
 		hasSettings: boolean;
 	}
 ) {
-	const scheduledJournalEntries = importData.doseHistory.filter(
-		(dose) =>
-			(typeof dose.journalNote === "string" && dose.journalNote.trim()) ||
-			normalizeIntakeMood(dose.journalMood) !== null
-	).length;
+	const scheduledJournalEntries = importData.doseHistory.filter(hasImportedDoseJournal).length;
 	const asNeededJournalEntries = importData.asNeededIntakes.filter(
 		(event) =>
 			event.journalNote !== null ||
@@ -562,9 +567,11 @@ export async function importValidatedData(
 
 			// An export can hold a legacy and a canonical row for one dose. Keep one row per canonical ID, preferring
 			// taken over skipped, because the unique (user, dose ID) index would otherwise abort the whole import.
+			// The journal entry is chosen independently: the retained row's own entry wins, otherwise an entry of a
+			// dropped row is kept as it is (entries are never merged).
 			const doseRecords = new Map<
 				string,
-				{ dose: (typeof importData.doseHistory)[number]; newMedId: number; dayKeyMs: number }
+				{ dose: ImportedDose; journalDose: ImportedDose; newMedId: number; dayKeyMs: number }
 			>();
 			for (const dose of importData.doseHistory) {
 				const newMedId = exportIdToNewId.get(dose.medicationRef);
@@ -574,11 +581,18 @@ export async function importValidatedData(
 				const dayKeyMs = canonicalizeDoseDayKey(new Date(dose.scheduledTime).getTime());
 				const doseId = buildDoseId(newMedId, dose.scheduleIndex, dayKeyMs, dose.takenByPerson);
 				const keptRecord = doseRecords.get(doseId);
-				if (keptRecord && !(keptRecord.dose.dismissed && !dose.dismissed)) continue;
-				doseRecords.set(doseId, { dose, newMedId, dayKeyMs });
+				if (!keptRecord) {
+					doseRecords.set(doseId, { dose, journalDose: dose, newMedId, dayKeyMs });
+					continue;
+				}
+				const incomingWins = keptRecord.dose.dismissed && !dose.dismissed;
+				const winner = incomingWins ? dose : keptRecord.dose;
+				const loser = incomingWins ? keptRecord.dose : dose;
+				const journalDose = [winner, keptRecord.journalDose, loser].find(hasImportedDoseJournal) ?? winner;
+				doseRecords.set(doseId, { dose: winner, journalDose, newMedId, dayKeyMs });
 			}
 
-			for (const [doseId, { dose, newMedId, dayKeyMs }] of doseRecords) {
+			for (const [doseId, { dose, journalDose, newMedId, dayKeyMs }] of doseRecords) {
 				const [insertedDose] = await tx
 					.insert(doseTracking)
 					.values({
@@ -597,10 +611,10 @@ export async function importValidatedData(
 					doseTrackingId: insertedDose.id,
 					medicationId: newMedId,
 					scheduledFor: new Date(doseDayKeyToLocalDayStartMs(dayKeyMs)),
-					journalNote: dose.journalNote,
-					journalMood: normalizeIntakeMood(dose.journalMood),
-					journalCreatedAt: dose.journalCreatedAt,
-					journalUpdatedAt: dose.journalUpdatedAt,
+					journalNote: journalDose.journalNote,
+					journalMood: normalizeIntakeMood(journalDose.journalMood),
+					journalCreatedAt: journalDose.journalCreatedAt,
+					journalUpdatedAt: journalDose.journalUpdatedAt,
 					database: tx,
 				});
 			}

@@ -556,6 +556,56 @@ describe("production import atomicity", () => {
 			]);
 		});
 
+		const readJournal = async () =>
+			(
+				await client.execute(
+					"SELECT d.dismissed, j.note, j.mood FROM intake_journal j JOIN dose_tracking d ON d.id = j.dose_tracking_id"
+				)
+			).rows;
+
+		it("keeps the journal entry of the dropped row when the retained row has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({
+					scheduledTime: new Date(2026, 11, 19).toISOString(),
+					dismissed: true,
+					journalNote: "Dropped row note",
+					journalMood: "good",
+				}),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: false }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([
+				expect.objectContaining({ dismissed: 0, note: "Dropped row note", mood: "good" }),
+			]);
+		});
+
+		it("keeps the retained row's journal entry when both rows have one", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: new Date(2026, 11, 19).toISOString(), dismissed: true, journalNote: "Dropped row note" }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: false, journalNote: "Retained row note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([expect.objectContaining({ dismissed: 0, note: "Retained row note" })]);
+		});
+
+		it("keeps the journal entry of the second of two skipped rows when the first has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: new Date(2026, 11, 19).toISOString(), dismissed: true }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: true, journalNote: "Second row note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([expect.objectContaining({ dismissed: 1, note: "Second row note" })]);
+		});
+
 		it("keeps the first of two skipped rows of the same dose", async () => {
 			process.env.TZ = "Europe/Berlin";
 

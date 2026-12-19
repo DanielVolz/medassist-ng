@@ -1460,11 +1460,12 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId" });
 			}
 
-			// Check if this dose was dismissed
-			const existing = await findDoseTrackingRow(share.userId, doseId);
+			// Legacy and canonical rows of one dose can coexist; none may have been taken outside this link
+			const doseRows = await findDoseTrackingRows(share.userId, doseId);
+			const existing = doseRows[0];
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			if (parsedShareDose && doseRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 				return reply.status(409).send({
 					error: "Dose was already marked as taken in the main app",
 					code: "MAIN_APP_TAKEN",

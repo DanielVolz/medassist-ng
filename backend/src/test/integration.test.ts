@@ -697,6 +697,69 @@ describe("Integration Tests", () => {
 			expect(afterDelete.rows[0].count).toBe(0);
 		});
 
+		it.each([
+			["a share-marked canonical row", { dismissed: 0, markedBy: "Daniel" }],
+			["a skipped canonical row", { dismissed: 1, markedBy: null }],
+		])(
+			"should not unmark via share link when a legacy row was taken in the main app next to %s",
+			async (_title, canonicalRow) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Shared Med",
+							takenBy: ["Daniel"],
+							blisters: [{ usage: 1, every: 1, start: visibleDoseStartIso() }],
+						},
+					});
+					expect(createRes.statusCode, createRes.body).toBe(200);
+					const medId = createRes.json().id;
+					const shareRes = await app.inject({
+						method: "POST",
+						url: "/share",
+						payload: { takenBy: "Daniel", scheduleDays: 30, allowMarkTaken: true },
+					});
+					expect(shareRes.statusCode, shareRes.body).toBe(200);
+					const token = shareRes.json().token;
+					const today = new Date();
+					const canonicalDoseId = `${medId}-0-${Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())}`;
+					const legacyDoseId = `${medId}-0-${new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()}`;
+					await testClient.execute({
+						sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, marked_by) VALUES (999999999, ?, ?, ?, ?)",
+						args: [
+							canonicalDoseId,
+							canonicalRow.dismissed,
+							canonicalRow.dismissed ? 0 : 1_760_000_000,
+							canonicalRow.markedBy,
+						],
+					});
+					await testClient.execute({
+						sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, marked_by) VALUES (999999999, ?, 0, 1760000000, NULL)",
+						args: [legacyDoseId],
+					});
+
+					const response = await app.inject({
+						method: "DELETE",
+						url: `/share/${token}/doses/${encodeURIComponent(canonicalDoseId)}`,
+					});
+
+					expect(response.statusCode, response.body).toBe(409);
+					expect(response.json().code).toBe("MAIN_APP_TAKEN");
+					const rows = await testClient.execute({
+						sql: "SELECT dose_id FROM dose_tracking WHERE dose_id LIKE ? ORDER BY dose_id",
+						args: [`${medId}-%`],
+					});
+					expect(rows.rows).toHaveLength(2);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
 		it("should resolve the owner's calendar day once when listing shared doses", async () => {
 			const createRes = await app.inject({
 				method: "POST",

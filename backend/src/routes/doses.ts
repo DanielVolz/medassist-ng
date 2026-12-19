@@ -9,12 +9,12 @@ import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows, getActiveAsNeededStockEffectMilli } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "../services/current-stock.js";
 import {
-	findDoseTrackingRow,
 	findDoseTrackingRows,
 	hasAsNeededAnchorForDoses,
 	loadTodayDoseDayKeys,
 	markDoseSkippedForUser,
 	markDoseTakenForUser,
+	pickEffectiveDoseRow,
 	unmarkDoseTakenForUser,
 } from "../services/dose-tracking-service.js";
 import {
@@ -1131,8 +1131,9 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			}
 
-			const existing = await findDoseTrackingRow(share.userId, doseId);
-			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			// Legacy and canonical rows of one dose can coexist; none may have been taken outside this link
+			const existingRows = await findDoseTrackingRows(share.userId, doseId);
+			if (parsedShareDose && existingRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 				return reply.status(409).send({
 					error: "Dose was already marked as taken in the main app",
 					code: "MAIN_APP_TAKEN",
@@ -1326,10 +1327,10 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			// Check if already marked
-			const existing = await findDoseTrackingRow(share.userId, doseId);
+			const existingRows = await findDoseTrackingRows(share.userId, doseId);
 
-			if (existing) {
-				if (parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			if (existingRows.length > 0) {
+				if (parsedShareDose && existingRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 					return reply.status(409).send({
 						error: "Dose was already marked as taken in the main app",
 						code: "MAIN_APP_TAKEN",
@@ -1458,7 +1459,7 @@ export async function doseRoutes(app: FastifyInstance) {
 
 			// Legacy and canonical rows of one dose can coexist; none may have been taken outside this link
 			const doseRows = await findDoseTrackingRows(share.userId, doseId);
-			const existing = doseRows[0];
+			const existing = pickEffectiveDoseRow(doseRows);
 
 			const parsedShareDose = parseDoseId(doseId);
 			if (parsedShareDose && doseRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
@@ -1469,7 +1470,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			if (existing?.dismissed) {
-				// Already dismissed - keep the record as-is
+				// Skipped only (no taken row under any ID form) - keep the record as-is
 				logShareDoseDebug(request, "[ShareDose] Unmark ignored for dismissed dose", {
 					token,
 					doseId,

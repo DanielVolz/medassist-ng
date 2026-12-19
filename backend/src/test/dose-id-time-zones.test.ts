@@ -426,6 +426,94 @@ describe("time zone independent dose IDs", () => {
 			expect(await readDoseRows()).toEqual([]);
 		});
 	});
+	describe("a taken and a skipped row coexisting for one dose", () => {
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+		});
+
+		it("lets the owner's take find the taken legacy row behind a skipped canonical row", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "POST",
+				url: "/doses/taken",
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(response.json()).toEqual({ success: true, message: "Already marked" });
+		});
+
+		it.each([
+			["a skipped canonical row", "skipped", null],
+			["a canonical row taken through the share link", "taken", "Daniel"],
+		] as const)(
+			"blocks a shared skip when the legacy sibling was taken in the main app next to %s",
+			async (_title, state, markedBy) => {
+				await insertDose(canonicalDoseId(19), state, markedBy);
+				await insertDose(legacyDoseId(19), "taken");
+
+				const response = await app.inject({
+					method: "POST",
+					url: `/share/${SHARE_TOKEN}/doses/skip`,
+					payload: { doseId: canonicalDoseId(19) },
+				});
+
+				expect(response.statusCode).toBe(409);
+				expect(response.json()).toMatchObject({ code: "MAIN_APP_TAKEN" });
+				expect(await readDoseRows()).toEqual(
+					[
+						{ doseId: canonicalDoseId(19), dismissed: state === "skipped" },
+						{ doseId: legacyDoseId(19), dismissed: false },
+					].sort((a, b) => a.doseId.localeCompare(b.doseId))
+				);
+			}
+		);
+
+		it("blocks a shared take when the legacy sibling was taken in the main app next to a skipped canonical row", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "POST",
+				url: `/share/${SHARE_TOKEN}/doses`,
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.statusCode).toBe(409);
+			expect(response.json()).toMatchObject({ code: "MAIN_APP_TAKEN" });
+		});
+
+		it("removes the legacy row taken through the share link behind a skipped canonical row on unmark", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken", "Daniel");
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/share/${SHARE_TOKEN}/doses/${encodeURIComponent(canonicalDoseId(19))}`,
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: true }]);
+		});
+
+		it("keeps a skipped-only dose on a shared unmark", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "skipped");
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/share/${SHARE_TOKEN}/doses/${encodeURIComponent(canonicalDoseId(19))}`,
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toHaveLength(2);
+		});
+	});
+
 	describe("a reserved as-needed anchor occupying the legacy form of a scheduled dose ID", () => {
 		const anchorRoutes = [
 			{ name: "owner take", method: "POST", url: () => "/doses/taken", body: (doseId: string) => ({ doseId }) },

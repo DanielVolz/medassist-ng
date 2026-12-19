@@ -69,7 +69,8 @@ export async function loadTodayDoseDayKeys(userId: number): Promise<TodayDoseDay
 
 /**
  * Rows for a dose under both its canonical ID and the legacy ID older versions wrote in the server's time
- * zone, canonical first. Prevents a second row (and a second stock deduction) after an upgrade.
+ * zone, canonical first. Prevents a second row (and a second stock deduction) after an upgrade. Operations that
+ * change or authorize a dose must consider every returned row; `pickEffectiveDoseRow` derives its single state.
  */
 export async function findDoseTrackingRows(
 	userId: number,
@@ -92,12 +93,21 @@ export async function hasAsNeededAnchorForDoses(userId: number, doseIds: string[
 	return (await getAsNeededAnchorDoseIds(db, userId, lookupForms)).size > 0;
 }
 
+/**
+ * The single state a dose has when several rows exist for it (for example a legacy and a canonical row): a taken
+ * row wins over a skipped one, otherwise the first row in lookup order (canonical first) decides.
+ */
+export function pickEffectiveDoseRow(
+	rows: (typeof doseTracking.$inferSelect)[]
+): typeof doseTracking.$inferSelect | undefined {
+	return rows.find((row) => !row.dismissed) ?? rows[0];
+}
+
 export async function findDoseTrackingRow(
 	userId: number,
 	doseId: string
 ): Promise<typeof doseTracking.$inferSelect | undefined> {
-	const [existing] = await findDoseTrackingRows(userId, doseId);
-	return existing;
+	return pickEffectiveDoseRow(await findDoseTrackingRows(userId, doseId));
 }
 
 /** Removes the taken record of a dose; a skipped (dismissed) record is kept. */

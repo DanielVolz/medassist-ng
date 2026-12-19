@@ -3,7 +3,6 @@ import { parseDoseId } from "../utils/dose-id.js";
 import { isAmountBasedPackageType } from "../utils/package-profiles.js";
 import {
 	countScheduledOccurrencesInRange,
-	createOccurrenceAtDate,
 	getDateOnlyTimestamp,
 	getNextScheduledOccurrenceTime,
 	normalizeIntakeUsageForStock,
@@ -105,22 +104,21 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 				}
 			}
 
+			// Known limitation (#1325): the cutoff is date-based, so an automatic-mode dose taken early on the
+			// correction or refill day can be deducted again once its scheduled occurrence passes.
+			const stockCorrectionDateOnly =
+				stockCorrectionCutoff > 0 ? getDateOnlyTimestamp(new Date(stockCorrectionCutoff)) : 0;
+			const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
+
 			for (const dose of relevantDoses) {
 				const parsedDose = parseDoseId(dose.doseId);
 				if (!parsedDose || parsedDose.medicationId !== medication.id || parsedDose.intakeIndex !== intakeIndex) {
 					continue;
 				}
 
-				// Occurrences already counted above are not counted again for their recorded dose.
-				if (parsedDose.timestampMs <= lastAutoConsumedDateMs) continue;
-
-				// A dose belongs to the period after a correction when its scheduled occurrence follows the correction
-				// instant, so a dose taken early on the correction day is not dropped and then counted again once
-				// its occurrence passes.
-				const occurrenceMs = createOccurrenceAtDate(new Date(parsedDose.timestampMs), new Date(intakeStart));
-				if (stockCorrectionCutoff > 0 && occurrenceMs <= stockCorrectionCutoff) continue;
-
-				consumed += usage;
+				if (parsedDose.timestampMs > earlyCutoff) {
+					consumed += usage;
+				}
 			}
 		});
 	} else {

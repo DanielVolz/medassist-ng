@@ -122,7 +122,7 @@ function normalizeWeekdays(value: unknown, start: string): Weekday[] {
 	return normalized.length > 0 ? normalized : [getWeekdayFromStart(start)];
 }
 
-export function createOccurrenceAtDate(date: Date, startDate: Date): number {
+function createOccurrenceAtDate(date: Date, startDate: Date): number {
 	return new Date(
 		date.getFullYear(),
 		date.getMonth(),

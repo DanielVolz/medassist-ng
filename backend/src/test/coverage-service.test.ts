@@ -262,9 +262,7 @@ describe("buildSharedMedicationOverview", () => {
 					]),
 				}),
 			],
-			doses: Array.from({ length: 10 }, (_, day) =>
-				dose({ id: day + 1, doseId: `1-0-${Date.UTC(2026, 2, 1 + day)}` })
-			),
+			doses: Array.from({ length: 10 }, (_, day) => dose({ id: day + 1, doseId: `1-0-${Date.UTC(2026, 2, 1 + day)}` })),
 			thresholdDays: 3,
 			stockCalculationMode: "manual",
 		});

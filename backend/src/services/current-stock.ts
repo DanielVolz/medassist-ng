@@ -48,7 +48,7 @@ function getDoseTakenAtMs(dose: DoseRow): number {
 }
 
 /** Stock stored on the medication row before scheduled and recorded consumption is applied. */
-export function computeMedicationStoredStock(medication: MedicationRow): number {
+function computeMedicationStoredStock(medication: MedicationRow): number {
 	const structuralStock = isAmountBasedPackageType(medication.packageType)
 		? medication.looseTablets
 		: medication.packCount * medication.blistersPerPack * medication.pillsPerBlister + medication.looseTablets;

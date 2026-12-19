@@ -182,10 +182,12 @@ export function calculateCoverage(
 				// Time-based: count doses where the scheduled time has already passed
 				let timeBasedConsumed = 0;
 				let lastAutoConsumedDateMs = 0;
+				const autoConsumedOccurrences = new Set<number>();
 
 				iterateIntakeOccurrences(intake, intakeStart, nowDate, (occurrence) => {
 					if (occurrence.getTime() <= stockCorrectionCutoff) return;
 					timeBasedConsumed += usageForStock * peopleForThisIntake.length;
+					autoConsumedOccurrences.add(occurrence.getTime());
 					lastAutoConsumedDateMs = new Date(
 						occurrence.getFullYear(),
 						occurrence.getMonth(),
@@ -193,36 +195,37 @@ export function calculateCoverage(
 					).getTime();
 				});
 
-				// Early intakes: count future doses already marked as taken.
-				// A dose belongs to the period after a correction when its scheduled occurrence follows the
-				// correction instant (like the backend), so a dose taken early on the correction day is
-				// neither dropped nor counted again once its occurrence passes. Doses are keyed by day, so the
-				// correction day itself stays eligible only while the intake's time of day on it follows the correction.
-				// The cutoff is the later of: last auto-consumed date or that correction-day boundary.
-				let stockCorrectionDayCutoff = 0;
-				if (stockCorrectionCutoff > 0) {
-					const correctionDayStart = new Date(stockCorrectionCutoff);
-					correctionDayStart.setHours(0, 0, 0, 0);
-					const occurrenceOnCorrectionDay = createOccurrenceAtDate(correctionDayStart, intakeStart);
-					const occurrenceFollowsCorrection = occurrenceOnCorrectionDay > stockCorrectionCutoff;
-					stockCorrectionDayCutoff = correctionDayStart.getTime() - (occurrenceFollowsCorrection ? 1 : 0);
-				}
-				const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDayCutoff);
-
-				let earlyTakenConsumed = 0;
+				// Recorded doses. A stock correction stores the physical stock at its instant, which already reflects
+				// every dose taken before it (like the backend). Such a dose is neither counted when it is recorded
+				// nor deducted when its scheduled occurrence passes, and an occurrence at or before the correction is
+				// part of that stock as well.
+				let recordedDoseConsumed = 0;
 				for (const doseId of takenDoses) {
 					const parts = doseId.split("-");
-					if (parts.length >= 3) {
-						const medId = parseInt(parts[0], 10);
-						const bIdx = parseInt(parts[1], 10);
-						const timestamp = parseInt(parts[2], 10);
-						if (medId === m.id && bIdx === blisterIdx && timestamp > earlyCutoff) {
-							earlyTakenConsumed += usageForStock;
+					if (parts.length < 3) continue;
+					const medId = parseInt(parts[0], 10);
+					const bIdx = parseInt(parts[1], 10);
+					const timestamp = parseInt(parts[2], 10);
+					if (medId !== m.id || bIdx !== blisterIdx) continue;
+
+					const takenAt = takenDoseTimestamps?.get(doseId);
+					const takenBeforeCorrection =
+						stockCorrectionCutoff > 0 && takenAt !== undefined && takenAt <= stockCorrectionCutoff;
+					const occurrenceMs = createOccurrenceAtDate(new Date(timestamp), intakeStart);
+
+					// An occurrence already counted above is not counted again for its recorded dose. When the dose was
+					// taken before the correction, that automatic count is what must not deduct it.
+					if (timestamp <= lastAutoConsumedDateMs) {
+						if (takenBeforeCorrection && autoConsumedOccurrences.has(occurrenceMs)) {
+							recordedDoseConsumed -= usageForStock;
 						}
+						continue;
 					}
+					if (takenBeforeCorrection || (stockCorrectionCutoff > 0 && occurrenceMs <= stockCorrectionCutoff)) continue;
+					recordedDoseConsumed += usageForStock;
 				}
 
-				consumed += timeBasedConsumed + earlyTakenConsumed;
+				consumed += timeBasedConsumed + recordedDoseConsumed;
 			});
 		} else {
 			// In manual mode, only count doses that are explicitly marked as taken.

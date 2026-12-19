@@ -97,9 +97,7 @@ export async function hasAsNeededAnchorForDoses(userId: number, doseIds: string[
  * The single state a dose has when several rows exist for it (for example a legacy and a canonical row): a taken
  * row wins over a skipped one, otherwise the first row in lookup order (canonical first) decides.
  */
-export function pickEffectiveDoseRow(
-	rows: (typeof doseTracking.$inferSelect)[]
-): typeof doseTracking.$inferSelect | undefined {
+export function pickEffectiveDoseRow<T extends { dismissed: boolean | null }>(rows: T[]): T | undefined {
 	return rows.find((row) => !row.dismissed) ?? rows[0];
 }
 

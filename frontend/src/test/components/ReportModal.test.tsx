@@ -622,6 +622,41 @@ describe("ReportModal", () => {
 		expect(screen.queryByText(/report\.preview/i)).not.toBeInTheDocument();
 	});
 
+	it.each([
+		["a range from midnight to midnight", "2026-12-19T00:00", "2026-12-20T00:00", "2026-12-19", "2026-12-20"],
+		["a range inside one day", "2026-12-19T08:00", "2026-12-19T20:00", "2026-12-20", "2026-12-20"],
+		["a range that starts and ends mid-day", "2026-12-19T10:00", "2026-12-21T10:00", "2026-12-20", "2026-12-22"],
+	])(
+		"sends the picked local calendar days with the report request for %s",
+		async (_title, start, end, fromDay, untilDay) => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+				ok: true,
+				json: async () => ({ 1: { dosesTaken: 0, automaticDosesTaken: 0, dosesSkipped: 0, refills: [] } }),
+			});
+			renderReportModal();
+
+			const inputs = screen.getAllByDisplayValue(/\d{2}\.\d{2}\.\d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}/i);
+			fireEvent.change((inputs[0] as HTMLInputElement).parentElement?.querySelector("input") ?? inputs[0], {
+				target: { value: start },
+			});
+			fireEvent.change((inputs[1] as HTMLInputElement).parentElement?.querySelector("input") ?? inputs[1], {
+				target: { value: end },
+			});
+			fireEvent.click(screen.getByRole("radio", { name: /report\.formatTxt/i }));
+			fireEvent.click(screen.getByRole("button", { name: /report\.generate/i }));
+
+			await waitFor(() => {
+				const body = getFirstReportRequestBody();
+				expect(body).toMatchObject({
+					startDate: new Date(start).toISOString(),
+					endDate: new Date(end).toISOString(),
+					fromDay,
+					untilDay,
+				});
+			});
+		}
+	);
+
 	it("shows a localized error and skips the request when the date range is invalid", async () => {
 		const onClose = vi.fn();
 		render(

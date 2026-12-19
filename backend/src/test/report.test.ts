@@ -390,7 +390,12 @@ describe("Report route as-needed audit data", () => {
 		const canonicalDays = (days: number[]) => days.map((day) => ({ day, doseId: canonicalDoseId(day) }));
 
 		/** Calendar days (December 2026) of the doses in the report, read from their recorded taken times. */
-		async function reportedDays(timezone: string, startDate: string, endDate: string): Promise<number[]> {
+		async function reportedDays(
+			timezone: string,
+			startDate: string,
+			endDate: string,
+			days: { fromDay: string; untilDay: string } | null = null
+		): Promise<number[]> {
 			await testClient.execute({
 				sql: "INSERT INTO user_settings (user_id, timezone) VALUES (?, ?)",
 				args: [ownerId, timezone],
@@ -399,7 +404,7 @@ describe("Report route as-needed audit data", () => {
 				method: "POST",
 				url: "/medications/report-data",
 				headers: { cookie },
-				payload: { medicationIds: [medicationId], startDate, endDate },
+				payload: { medicationIds: [medicationId], startDate, endDate, ...days },
 			});
 			expect(response.statusCode, response.body).toBe(200);
 			const report = response.json()[medicationId];
@@ -469,6 +474,114 @@ describe("Report route as-needed audit data", () => {
 			const days = await reportedDays("America/New_York", "2026-12-19T05:00:00.000Z", "2026-12-20T05:00:00.000Z");
 
 			expect(days).toEqual([19]);
+		});
+
+		describe("with explicit calendar days", () => {
+			it("reports the picked New York days for an account in UTC", async () => {
+				await seedDoses(canonicalDays([18, 19, 20]));
+
+				// Dec 19 00:00 to Dec 20 00:00 in New York is Dec 19 05:00Z to Dec 20 05:00Z.
+				const days = await reportedDays("UTC", "2026-12-19T05:00:00.000Z", "2026-12-20T05:00:00.000Z", {
+					fromDay: "2026-12-19",
+					untilDay: "2026-12-20",
+				});
+
+				expect(days).toEqual([19]);
+			});
+
+			it("reports the picked Auckland days for an account in UTC-11", async () => {
+				await seedDoses(canonicalDays([18, 19, 20, 21]));
+
+				// Dec 19 00:00 to Dec 21 00:00 in Auckland is Dec 18 11:00Z to Dec 20 11:00Z.
+				const days = await reportedDays("Pacific/Pago_Pago", "2026-12-18T11:00:00.000Z", "2026-12-20T11:00:00.000Z", {
+					fromDay: "2026-12-19",
+					untilDay: "2026-12-21",
+				});
+
+				expect(days).toEqual([19, 20]);
+			});
+
+			it("reports no scheduled dose when the picked range contains no midnight", async () => {
+				await seedDoses(canonicalDays([19, 20]));
+
+				const days = await reportedDays("UTC", "2026-12-19T13:00:00.000Z", "2026-12-19T23:00:00.000Z", {
+					fromDay: "2026-12-20",
+					untilDay: "2026-12-20",
+				});
+
+				expect(days).toEqual([]);
+			});
+
+			it("matches legacy rows of a non-UTC server by their calendar day", async () => {
+				process.env.TZ = "Europe/Berlin";
+				await seedDoses([
+					{ day: 19, doseId: legacyDoseId(19) },
+					{ day: 20, doseId: canonicalDoseId(20) },
+					{ day: 21, doseId: legacyDoseId(21) },
+				]);
+
+				const days = await reportedDays("UTC", "2026-12-19T05:00:00.000Z", "2026-12-21T05:00:00.000Z", {
+					fromDay: "2026-12-19",
+					untilDay: "2026-12-21",
+				});
+
+				expect(days).toEqual([19, 20]);
+			});
+
+			it("keeps the instants for as-needed events and refills", async () => {
+				await testClient.execute({
+					sql: "INSERT INTO refill_history (user_id, medication_id, packs_added, loose_pills_added, refill_date) VALUES (?, ?, 1, 0, ?), (?, ?, 1, 0, ?)",
+					args: [
+						ownerId,
+						medicationId,
+						Math.floor(Date.parse("2026-12-19T12:00:00.000Z") / 1000),
+						ownerId,
+						medicationId,
+						Math.floor(Date.parse("2026-12-20T12:00:00.000Z") / 1000),
+					],
+				});
+				await testClient.execute({
+					sql: "INSERT INTO user_settings (user_id, timezone) VALUES (?, 'UTC')",
+					args: [ownerId],
+				});
+
+				const response = await app.inject({
+					method: "POST",
+					url: "/medications/report-data",
+					headers: { cookie },
+					payload: {
+						medicationIds: [medicationId],
+						startDate: "2026-12-19T05:00:00.000Z",
+						endDate: "2026-12-20T05:00:00.000Z",
+						fromDay: "2026-12-19",
+						untilDay: "2026-12-20",
+					},
+				});
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json()[medicationId].refills).toHaveLength(1);
+			});
+
+			const range = { startDate: "2026-12-19T05:00:00.000Z", endDate: "2026-12-20T05:00:00.000Z" };
+			it.each([
+				["fromDay without untilDay", { ...range, fromDay: "2026-12-19" }],
+				["untilDay without fromDay", { ...range, untilDay: "2026-12-20" }],
+				["days without instants", { fromDay: "2026-12-19", untilDay: "2026-12-20" }],
+				["a day without zero padding", { ...range, fromDay: "2026-12-9", untilDay: "2026-12-20" }],
+				["a date-time instead of a day", { ...range, fromDay: "2026-12-19T00:00:00Z", untilDay: "2026-12-20" }],
+				["an impossible calendar day", { ...range, fromDay: "2026-02-30", untilDay: "2026-12-20" }],
+				["a day range that ends before it starts", { ...range, fromDay: "2026-12-20", untilDay: "2026-12-19" }],
+				["a non-string day", { ...range, fromDay: 20261219, untilDay: "2026-12-20" }],
+			])("rejects %s", async (_title, payload) => {
+				const response = await app.inject({
+					method: "POST",
+					url: "/medications/report-data",
+					headers: { cookie },
+					payload: { medicationIds: [medicationId], ...payload },
+				});
+
+				expect(response.statusCode, response.body).toBe(400);
+			});
 		});
 	});
 });

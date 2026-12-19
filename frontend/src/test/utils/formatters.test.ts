@@ -12,6 +12,7 @@ import {
 	formatNumber,
 	getBlisterStock,
 	getExpiryClass,
+	getLocalMidnightDayBounds,
 	getSystemLocale,
 	pad2,
 	setDefaultFormattingTimezone,
@@ -171,6 +172,39 @@ describe("pad2", () => {
 
 	it("pads zero correctly", () => {
 		expect(pad2(0)).toBe("00");
+	});
+});
+
+describe("getLocalMidnightDayBounds", () => {
+	it("returns the days whose local midnight lies in the range", () => {
+		expect(getLocalMidnightDayBounds(new Date(2026, 11, 19, 0, 0), new Date(2026, 11, 20, 0, 0))).toEqual({
+			fromDay: "2026-12-19",
+			untilDay: "2026-12-20",
+		});
+	});
+
+	it("starts on the next day for a range that begins after midnight", () => {
+		expect(getLocalMidnightDayBounds(new Date(2026, 11, 19, 0, 1), new Date(2026, 11, 21, 10, 0))).toEqual({
+			fromDay: "2026-12-20",
+			untilDay: "2026-12-22",
+		});
+	});
+
+	it("returns equal days when the range contains no midnight", () => {
+		const { fromDay, untilDay } = getLocalMidnightDayBounds(
+			new Date(2026, 11, 19, 8, 0),
+			new Date(2026, 11, 19, 20, 0)
+		);
+
+		expect(fromDay).toBe("2026-12-20");
+		expect(untilDay).toBe(fromDay);
+	});
+
+	it("rolls over month and year boundaries", () => {
+		expect(getLocalMidnightDayBounds(new Date(2026, 11, 31, 12, 0), new Date(2027, 0, 1, 12, 0))).toEqual({
+			fromDay: "2027-01-01",
+			untilDay: "2027-01-02",
+		});
 	});
 });
 

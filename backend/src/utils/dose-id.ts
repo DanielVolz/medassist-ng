@@ -138,6 +138,30 @@ export function buildDoseDateRange(startMs: number, endMs: number, userTimezone:
 	};
 }
 
+const calendarDayPattern = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Canonical day key (UTC midnight) of a `YYYY-MM-DD` calendar day, or null for a malformed or impossible date. */
+export function parseCalendarDayKeyMs(day: string): number | null {
+	if (!calendarDayPattern.test(day)) return null;
+	const [year, month, date] = day.split("-").map(Number);
+	const dayKeyMs = Date.UTC(year, month - 1, date);
+	return new Date(dayKeyMs).toISOString().startsWith(day) ? dayKeyMs : null;
+}
+
+/**
+ * Like `buildDoseDateRange`, but the first and last report day are calendar days the user picked, so no time
+ * zone is involved for canonical keys. `untilDayKeyMs` is exclusive. The instants still bound legacy keys that
+ * cannot be mapped to a calendar day.
+ */
+export function buildDoseDateRangeFromDays(
+	startMs: number,
+	endMs: number,
+	fromDayKeyMs: number,
+	untilDayKeyMs: number
+): DoseDateRange {
+	return { startMs, endMs, firstDayKeyMs: fromDayKeyMs, endDayKeyMs: untilDayKeyMs };
+}
+
 /**
  * Legacy keys written in this server's time zone are first mapped to their calendar day and compared by day key,
  * like canonical IDs. Only keys from an unrecognizable time zone keep the instant range.

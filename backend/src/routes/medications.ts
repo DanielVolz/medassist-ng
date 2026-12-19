@@ -18,6 +18,7 @@ import {
 import { computeMedicationCurrentStockRaw } from "../services/current-stock.js";
 import {
 	findDoseTrackingRows,
+	hasAsNeededAnchorForDoses,
 	pickEffectiveDoseRow,
 	removeDuplicateDoseRows,
 } from "../services/dose-tracking-service.js";
@@ -1016,6 +1017,8 @@ export async function medicationRoutes(app: FastifyInstance) {
 			// A zero schedule is a snapshot boundary: keep historical dose IDs untouched instead of
 			// reinterpreting or deleting them against a schedule that did not exist when they were recorded.
 			if (transition.hasScheduleOnBothSides && allDoses.length > 0) {
+				// Rows whose move was skipped because the target is reserved; they must survive the cleanup below
+				const unmovedRowIds = new Set<number>();
 				// Build migration map: for each intake index, map old dateOnlyMs → new dateOnlyMs
 				const now = new Date();
 				const migrationEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
@@ -1098,9 +1101,22 @@ export async function medicationRoutes(app: FastifyInstance) {
 								if (blockingMigration) await applyMigration(blockingMigration);
 							}
 
+							// An as-needed anchor reserves its ID forms for an unrelated event, and a row that could not move
+							// still sits at its old ID. Merging with either would delete one dose or attach its journal to
+							// the wrong event, so leave this row where it is and keep both.
+							const collidingRows = await findDoseTrackingRows(userId, newDoseId);
+							const blockedByUnmovedRow = collidingRows.some((row) => unmovedRowIds.has(row.id));
+							if (blockedByUnmovedRow || (await hasAsNeededAnchorForDoses(userId, [newDoseId]))) {
+								unmovedRowIds.add(dose.id);
+								req.log.warn(
+									{ userId, medicationId: idNum, intakeIndex: idx, doseTrackingId: dose.id },
+									"[Medications] Skipped dose ID migration: target day is reserved by an as-needed intake or an unmoved dose; both rows kept"
+								);
+								return;
+							}
+
 							// A row may already exist for the target dose (for example a legacy and a canonical row
 							// for the same day); the unique (user, dose ID) index allows only one. Keep the taken one.
-							const collidingRows = await findDoseTrackingRows(userId, newDoseId);
 							if (collidingRows.length > 0) {
 								const migratingRowWins = !dose.dismissed && collidingRows.every((row) => row.dismissed);
 								if (!migratingRowWins) {
@@ -1141,6 +1157,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 					const updatedDoses = await filterScheduledDoseRows(db, userId, updatedDoseRows);
 
 					const dosesToDelete = updatedDoses.filter((dose) => {
+						if (unmovedRowIds.has(dose.id)) return false;
 						const parts = dose.doseId.split("-");
 						if (parts.length >= 3) {
 							const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));

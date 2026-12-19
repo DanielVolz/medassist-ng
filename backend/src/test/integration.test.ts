@@ -550,6 +550,107 @@ describe("Integration Tests", () => {
 			}
 		);
 
+		const everyWeek = (start: string) => ({ usage: 1, every: 7, start });
+		const monWed = {
+			usage: 1,
+			every: 1,
+			start: "2025-10-13T08:00:00",
+			scheduleMode: "weekdays",
+			weekdays: ["mon", "wed"],
+		};
+		const wedThu = { ...monWed, weekdays: ["wed", "thu"] };
+		it.each([
+			[
+				"a canonical anchor at the target",
+				"canonical",
+				everyWeek("2025-10-17T08:00:00"),
+				everyWeek("2025-10-18T08:00:00"),
+				[17],
+				18,
+			],
+			[
+				"a legacy anchor at the target",
+				"legacy",
+				everyWeek("2025-10-17T08:00:00"),
+				everyWeek("2025-10-18T08:00:00"),
+				[17],
+				18,
+			],
+			["a row whose own move was blocked by the anchor", "canonical", monWed, wedThu, [13, 15], 16],
+		])(
+			"should keep every row when the migration target is reserved by an as-needed anchor: %s",
+			async (_title, anchorForm, oldIntake, newIntake, scheduledDays, anchorDay) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Anchor Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							intakes: [oldIntake],
+						},
+					});
+					expect(createRes.statusCode, createRes.body).toBe(200);
+					const medId = createRes.json().id;
+					const canonicalDoseId = (day: number) => `${medId}-0-${Date.UTC(2025, 9, day)}`;
+					const legacyDoseId = (day: number) => `${medId}-0-${new Date(2025, 9, day).getTime()}`;
+					const anchorDoseId = anchorForm === "legacy" ? legacyDoseId(anchorDay) : canonicalDoseId(anchorDay);
+					const insertRow = async (doseId: string, note: string) => {
+						const inserted = await testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, 0, 1760000000) RETURNING id",
+							args: [doseId],
+						});
+						const rowId = Number(inserted.rows[0].id);
+						await testClient.execute({
+							sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, ?)",
+							args: [rowId, medId, note],
+						});
+						return rowId;
+					};
+					const expectedRows: Array<{ id: number; doseId: string; note: string }> = [];
+					for (const day of scheduledDays) {
+						const doseId = canonicalDoseId(day);
+						expectedRows.push({ id: await insertRow(doseId, `note ${day}`), doseId, note: `note ${day}` });
+					}
+					const anchorRowId = await insertRow(anchorDoseId, "anchor note");
+					expectedRows.push({ id: anchorRowId, doseId: anchorDoseId, note: "anchor note" });
+					await testClient.execute({
+						sql: `INSERT INTO as_needed_intake_events (
+						  event_id, user_id, medication_id, dose_tracking_id, idempotency_key_hash, request_fingerprint,
+						  occurred_at, recorded_at, quantity_milli, quantity_unit, stock_effect_milli
+						) VALUES ('00000000-0000-4000-8000-000000000001', 999999999, ?, ?, ?, ?, 1760000000, 1760000000, 1000, 'pills', 1000)`,
+						args: [medId, anchorRowId, "a".repeat(64), "b".repeat(64)],
+					});
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: { name: "Anchor Med", intakes: [newIntake] },
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const rows = await testClient.execute({
+						sql: "SELECT d.id, d.dose_id, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ? ORDER BY d.id",
+						args: [`${medId}-%`],
+					});
+					expect(
+						rows.rows.map((row: { id: number; dose_id: string; note: string | null }) => ({
+							id: Number(row.id),
+							doseId: row.dose_id,
+							note: row.note,
+						}))
+					).toEqual(expectedRows);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
 		it("should migrate chained dose IDs without a unique-index error when a target is itself moving", async () => {
 			// Mon/Wed -> Wed/Thu moves Monday 13 to Wednesday 15 and Wednesday 15 to Thursday 16.
 			const createRes = await app.inject({

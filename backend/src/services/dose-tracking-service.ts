@@ -103,7 +103,7 @@ export function pickEffectiveDoseRow(
 	return rows.find((row) => !row.dismissed) ?? rows[0];
 }
 
-export async function findDoseTrackingRow(
+async function findDoseTrackingRow(
 	userId: number,
 	doseId: string
 ): Promise<typeof doseTracking.$inferSelect | undefined> {
@@ -338,10 +338,7 @@ export async function markDoseSkippedForUser(input: {
  * returns to taken, a skipped-only row is deleted. The dose ends with at most one row: an existing taken row wins,
  * otherwise the first restorable skipped row, so undoing never creates a second stock deduction.
  */
-export async function undoSkippedDoseRows(
-	userId: number,
-	rows: (typeof doseTracking.$inferSelect)[]
-): Promise<boolean> {
+async function undoSkippedDoseRows(userId: number, rows: (typeof doseTracking.$inferSelect)[]): Promise<boolean> {
 	const skippedRows = rows.filter((row) => row.dismissed);
 	if (skippedRows.length === 0) return false;
 

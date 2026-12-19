@@ -32,11 +32,7 @@ type MedicationEnrichmentMatchType = "brand" | "ingredient";
 type MedicationEnrichmentGenericStatus = "generic" | "original" | "unknown";
 type MedicationEnrichmentSearchSource = "ema" | "rxnorm" | "openfda";
 type MedicationEnrichmentSource =
-	| MedicationEnrichmentSearchSource
-	| "ema+rxnorm"
-	| "ema+openfda"
-	| "rxnorm+openfda"
-	| "ema+rxnorm+openfda";
+	MedicationEnrichmentSearchSource | "ema+rxnorm" | "ema+openfda" | "rxnorm+openfda" | "ema+rxnorm+openfda";
 
 export type MedicationEnrichmentSearchResult = {
 	code: string;

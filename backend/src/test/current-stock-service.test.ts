@@ -4,6 +4,7 @@ import {
 	computeMedicationConsumed,
 	computeMedicationCurrentStock,
 	computeMedicationCurrentStockRaw,
+	floorToStockMilli,
 	groupDosesByMedication,
 } from "../services/current-stock.js";
 import { buildDoseId } from "../utils/dose-id.js";
@@ -222,6 +223,20 @@ describe("computeMedicationCurrentStock", () => {
 		expect(computeMedicationCurrentStockRaw(options)).toBe(0.5);
 		expect(computeMedicationCurrentStock(options)).toBe(0);
 		expect(computeMedicationCurrentStockRaw({ ...options, asNeededStockEffectMilli: 9_000 })).toBe(0);
+	});
+});
+
+describe("floorToStockMilli", () => {
+	it("never rounds a snapshot up past the true amount", () => {
+		expect(floorToStockMilli(10 - 3 * 0.3334 + 10)).toBe(18_999);
+		expect(floorToStockMilli(0.0004)).toBe(0);
+		expect(floorToStockMilli(-2.0005)).toBe(-2001);
+	});
+
+	it("absorbs floating-point noise around exact thousandths", () => {
+		expect(floorToStockMilli(19.000000000000004)).toBe(19_000);
+		expect(floorToStockMilli(18.999999999999996)).toBe(19_000);
+		expect(floorToStockMilli(0.1 + 0.2)).toBe(300);
 	});
 });
 

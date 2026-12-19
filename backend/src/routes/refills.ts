@@ -10,7 +10,11 @@ import {
 	getActiveAsNeededStockEffectMilli,
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
-import { computeMedicationConsumed, computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import {
+	computeMedicationConsumed,
+	computeMedicationCurrentStockRaw,
+	floorToStockMilli,
+} from "../services/current-stock.js";
 import type { AuthUser } from "../types/fastify.js";
 import {
 	applyOpenApiRouteStandards,
@@ -246,7 +250,7 @@ export async function refillRoutes(app: FastifyInstance) {
 					nowMs: refillBaselineAt.getTime(),
 				});
 				const targetCurrentStock = stockAfterRefill + retainedConsumption;
-				const targetMilli = Math.round(targetCurrentStock * 1000);
+				const targetMilli = floorToStockMilli(targetCurrentStock);
 				if (!Number.isSafeInteger(targetMilli)) return "unresolvable" as const;
 				const targetWhole = Math.trunc(targetMilli / 1000);
 				const rebaseMilli = targetMilli - targetWhole * 1000;

@@ -14,7 +14,7 @@ import {
 	getActiveAsNeededStockEffectsMilli,
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
-import { computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import { computeMedicationCurrentStockRaw, floorToStockMilli } from "../services/current-stock.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
@@ -945,7 +945,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 					nowMs: changedAt.getTime(),
 				});
 				const scheduleStockRebaseMilli =
-					(current.scheduleStockRebaseMilli ?? 0) + Math.round((stockBeforeTransition - stockAfterTransition) * 1000);
+					(current.scheduleStockRebaseMilli ?? 0) + floorToStockMilli(stockBeforeTransition - stockAfterTransition);
 				const [rebased] = await transactionDb
 					.update(medications)
 					.set({ scheduleStockRebaseMilli })

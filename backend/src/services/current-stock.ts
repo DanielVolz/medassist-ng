@@ -152,6 +152,14 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 	return consumed;
 }
 
+/**
+ * Converts a stock amount to the whole thousandths a stock snapshot persists, never rounding up past the true
+ * amount. The micro-unit rounding first absorbs floating-point noise, so an exact amount is not floored a step short.
+ */
+export function floorToStockMilli(amount: number): number {
+	return Math.floor(Math.round(amount * 1_000_000) / 1000);
+}
+
 export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): number {
 	const { medication, asNeededStockEffectMilli = 0 } = options;
 	const stock =

@@ -2152,6 +2152,63 @@ describe("E2E Tests with Real Routes", () => {
 			}
 		});
 
+		it("should never persist a refill snapshot above the true stock when intake amounts are finer than a thousandth", async () => {
+			await testClient.execute({
+				sql: `INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (?, 'manual')`,
+				args: [userId],
+			});
+			const createResponse = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Fine Amount Refill",
+					packCount: 1,
+					blistersPerPack: 1,
+					pillsPerBlister: 10,
+					looseTablets: 0,
+					blisters: [{ usage: 0.3334, every: 1, start: "2025-01-01T08:00:00" }],
+				},
+			});
+			expect(createResponse.statusCode).toBe(200);
+			const medId = createResponse.json().id;
+
+			for (const day of [5, 6, 7]) {
+				const doseDateOnlyMs = new Date(2025, 0, day).getTime();
+				await testClient.execute({
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed) VALUES (?, ?, ?, 0)",
+					args: [userId, `${medId}-0-${doseDateOnlyMs}`, Math.floor(new Date(2025, 0, day, 10).getTime() / 1000)],
+				});
+			}
+
+			const refillResponse = await app.inject({
+				method: "POST",
+				url: `/medications/${medId}/refill`,
+				payload: { packsAdded: 0, loosePillsAdded: 10 },
+			});
+			expect(refillResponse.statusCode).toBe(200);
+
+			// 10 - 3 x 0.3334 + 10 = 18.9998 units: the persisted snapshot must not round up to 19.
+			const [stored] = (
+				await testClient.execute({
+					sql: "SELECT pack_count, loose_tablets, stock_adjustment, schedule_stock_rebase_milli FROM medications WHERE id = ?",
+					args: [medId],
+				})
+			).rows;
+			const storedMilli =
+				(Number(stored.pack_count) * 10 + Number(stored.loose_tablets) + Number(stored.stock_adjustment)) * 1000 +
+				Number(stored.schedule_stock_rebase_milli);
+			expect(storedMilli).toBe(18_999);
+
+			const usageResponse = await app.inject({
+				method: "POST",
+				url: "/medications/usage",
+				payload: { startDate: new Date(2030, 0, 1).toISOString(), endDate: new Date(2030, 0, 2).toISOString() },
+			});
+			expect(usageResponse.statusCode).toBe(200);
+			const med = usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId);
+			expect(med.currentPills).toBe(18);
+		});
+
 		it("should keep refilled liquid stock when the edit form saves its unchanged amount fields", async () => {
 			const scheduleStart = new Date();
 			scheduleStart.setDate(scheduleStart.getDate() + 30);

@@ -9,12 +9,14 @@ import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows, getActiveAsNeededStockEffectMilli } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "../services/current-stock.js";
 import {
+	clearSkippedDosesForUser,
 	findDoseTrackingRows,
 	hasAsNeededAnchorForDoses,
 	loadTodayDoseDayKeys,
 	markDoseSkippedForUser,
 	markDoseTakenForUser,
 	pickEffectiveDoseRow,
+	undoDoseSkippedForUser,
 	unmarkDoseTakenForUser,
 } from "../services/dose-tracking-service.js";
 import {
@@ -353,24 +355,6 @@ async function isDoseOutOfStock(options: {
 			nowMs: stockBeforeDoseMs,
 		}) <= 0
 	);
-}
-
-async function undoDoseSkippedForUser(input: { userId: number; doseId: string }): Promise<boolean | "invalid"> {
-	if (await hasAsNeededAnchorForDoses(input.userId, [input.doseId])) return "invalid";
-	const existing = (await findDoseTrackingRows(input.userId, input.doseId)).find((row) => row.dismissed);
-	if (!existing) {
-		return false;
-	}
-
-	const hasRealTakenTimestamp =
-		existing.takenAt instanceof Date ? existing.takenAt.getTime() > 0 : Boolean(existing.takenAt);
-	if (existing.markedBy !== null || hasRealTakenTimestamp) {
-		await db.update(doseTracking).set({ dismissed: false }).where(eq(doseTracking.id, existing.id));
-		return true;
-	}
-
-	await db.delete(doseTracking).where(eq(doseTracking.id, existing.id));
-	return true;
 }
 
 function buildSharedJournalEntryDto(input: {
@@ -752,27 +736,10 @@ export async function doseRoutes(app: FastifyInstance) {
 		async (request, reply) => {
 			const userId = await getUserId(request, reply);
 
-			// Delete all dismissed-only records (not taken ones)
-			// For taken+dismissed, just remove the dismissed flag
-			const allDismissed = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, userId), eq(doseTracking.dismissed, true)));
-			const dismissed = await filterScheduledDoseRows(db, userId, allDismissed);
+			// Skipped-only doses are deleted; a dose that also kept its taken record returns to taken
+			const clearedCount = await clearSkippedDosesForUser(userId);
 
-			for (const d of dismissed) {
-				const hasRealTakenTimestamp = d.takenAt instanceof Date ? d.takenAt.getTime() > 0 : Boolean(d.takenAt);
-
-				if (d.markedBy !== null || hasRealTakenTimestamp) {
-					// This was also marked as taken - just remove dismissed flag
-					await db.update(doseTracking).set({ dismissed: false }).where(eq(doseTracking.id, d.id));
-				} else {
-					// This was only dismissed - delete it
-					await db.delete(doseTracking).where(eq(doseTracking.id, d.id));
-				}
-			}
-
-			return { success: true, clearedCount: dismissed.length };
+			return { success: true, clearedCount };
 		}
 	);
 

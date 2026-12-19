@@ -86,11 +86,35 @@ async function insertMedication() {
 	});
 }
 
-async function insertDose(doseId: string, state: "taken" | "skipped", markedBy: string | null = null) {
-	await testClient.execute({
-		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (?, ?, ?, ?, 'manual', ?)",
-		args: [USER_ID, doseId, state === "skipped" ? 1 : 0, state === "skipped" ? 0 : 1_700_000_000, markedBy],
+/** "skippedAfterTaken" is a skipped row that kept its taken metadata, as written by a route skip of a taken dose. */
+async function insertDose(
+	doseId: string,
+	state: "taken" | "skipped" | "skippedAfterTaken",
+	markedBy: string | null = null
+): Promise<number> {
+	const result = await testClient.execute({
+		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (?, ?, ?, ?, 'manual', ?) RETURNING id",
+		args: [USER_ID, doseId, state === "taken" ? 0 : 1, state === "skipped" ? 0 : 1_700_000_000, markedBy],
 	});
+	return Number(result.rows[0].id);
+}
+
+async function insertJournal(doseTrackingId: number, note: string) {
+	await testClient.execute({
+		sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (?, ?, ?, 1700000000, ?)",
+		args: [USER_ID, doseTrackingId, MEDICATION_ID, note],
+	});
+}
+
+async function readJournalNotes(): Promise<Array<{ doseId: string; note: string }>> {
+	const result = await testClient.execute({
+		sql: "SELECT d.dose_id AS dose_id, j.note AS note FROM intake_journal j JOIN dose_tracking d ON d.id = j.dose_tracking_id ORDER BY d.dose_id ASC",
+		args: [],
+	});
+	return result.rows.map((row: { dose_id: unknown; note: unknown }) => ({
+		doseId: String(row.dose_id),
+		note: String(row.note),
+	}));
 }
 
 /** A reserved as-needed anchor row that occupies a scheduled-shaped dose ID, with its event and a journal note. */
@@ -576,6 +600,100 @@ describe("time zone independent dose IDs", () => {
 
 			expect(result).toEqual({ success: true, dismissedCount: 0, alreadyTakenCount: 1 });
 			expect(await readDoseRows()).toContainEqual({ doseId: legacyDoseId(19), dismissed: false });
+		});
+	});
+
+	describe("undoing the skip of a dose that has several rows", () => {
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+		});
+
+		const undoRoutes = [
+			{ name: "owner", url: (doseId: string) => `/doses/skip/${encodeURIComponent(doseId)}` },
+			{ name: "share", url: (doseId: string) => `/share/${SHARE_TOKEN}/doses/skip/${encodeURIComponent(doseId)}` },
+		];
+
+		it.each(undoRoutes)("$name undo removes a legacy and a canonical skipped-only row", async (route) => {
+			await insertDose(legacyDoseId(19), "skipped");
+			await insertDose(canonicalDoseId(19), "skipped");
+
+			const response = await app.inject({ method: "DELETE", url: route.url(canonicalDoseId(19)) });
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([]);
+		});
+
+		it.each(undoRoutes)(
+			"$name undo restores the legacy row that kept its taken metadata and drops the skipped-only row",
+			async (route) => {
+				await insertDose(legacyDoseId(19), "skippedAfterTaken");
+				await insertDose(canonicalDoseId(19), "skipped");
+
+				const response = await app.inject({ method: "DELETE", url: route.url(canonicalDoseId(19)) });
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: false }]);
+			}
+		);
+
+		it("restores only one row when several skipped rows kept their taken metadata", async () => {
+			await insertDose(legacyDoseId(19), "skippedAfterTaken");
+			await insertDose(canonicalDoseId(19), "skippedAfterTaken");
+
+			await app.inject({ method: "DELETE", url: `/doses/skip/${encodeURIComponent(canonicalDoseId(19))}` });
+
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: false }]);
+		});
+
+		it("drops every skipped row of a dose that is taken under another ID form", async () => {
+			await insertDose(legacyDoseId(19), "taken");
+			await insertDose(canonicalDoseId(19), "skippedAfterTaken");
+
+			await app.inject({ method: "DELETE", url: `/doses/skip/${encodeURIComponent(canonicalDoseId(19))}` });
+
+			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(19), dismissed: false }]);
+		});
+
+		it("moves the journal note of a removed skipped row to the restored row", async () => {
+			await insertDose(legacyDoseId(19), "skippedAfterTaken");
+			const removedRowId = await insertDose(canonicalDoseId(19), "skipped");
+			await insertJournal(removedRowId, "felt dizzy");
+
+			await app.inject({ method: "DELETE", url: `/doses/skip/${encodeURIComponent(canonicalDoseId(19))}` });
+
+			expect(await readJournalNotes()).toEqual([{ doseId: legacyDoseId(19), note: "felt dizzy" }]);
+		});
+
+		it("keeps the journal note of the restored row over that of a removed row", async () => {
+			const restoredRowId = await insertDose(legacyDoseId(19), "skippedAfterTaken");
+			const removedRowId = await insertDose(canonicalDoseId(19), "skipped");
+			await insertJournal(restoredRowId, "kept note");
+			await insertJournal(removedRowId, "dropped note");
+
+			await app.inject({ method: "DELETE", url: `/doses/skip/${encodeURIComponent(canonicalDoseId(19))}` });
+
+			expect(await readJournalNotes()).toEqual([{ doseId: legacyDoseId(19), note: "kept note" }]);
+		});
+
+		it("clears both skipped-only rows of a dose when all skips are cleared and counts the dose once", async () => {
+			await insertDose(legacyDoseId(19), "skipped");
+			await insertDose(canonicalDoseId(19), "skipped");
+
+			const response = await app.inject({ method: "DELETE", url: "/doses/dismiss" });
+
+			expect(response.json()).toEqual({ success: true, clearedCount: 1 });
+			expect(await readDoseRows()).toEqual([]);
+		});
+
+		it("restores one taken row per dose when all skips are cleared", async () => {
+			await insertDose(legacyDoseId(19), "skippedAfterTaken");
+			await insertDose(canonicalDoseId(19), "skippedAfterTaken");
+
+			await app.inject({ method: "DELETE", url: "/doses/dismiss" });
+
+			expect(await readDoseRows()).toEqual([{ doseId: canonicalDoseId(19), dismissed: false }]);
 		});
 	});
 

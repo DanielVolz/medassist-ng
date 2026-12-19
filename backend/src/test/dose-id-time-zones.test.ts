@@ -121,7 +121,7 @@ async function countAnchorRecords() {
 	};
 }
 
-async function readDoseRows() {
+async function readDoseRows(): Promise<Array<{ doseId: string; dismissed: boolean }>> {
 	const result = await testClient.execute({
 		sql: "SELECT dose_id, dismissed FROM dose_tracking WHERE user_id = ? ORDER BY dose_id ASC",
 		args: [USER_ID],
@@ -511,6 +511,71 @@ describe("time zone independent dose IDs", () => {
 
 			expect(response.statusCode, response.body).toBe(200);
 			expect(await readDoseRows()).toHaveLength(2);
+		});
+	});
+
+	describe("skipping a dose that has several rows", () => {
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+		});
+
+		it("skips the taken legacy row behind a skipped canonical row through the owner route", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const response = await app.inject({
+				method: "POST",
+				url: "/doses/skip",
+				payload: { doseId: canonicalDoseId(19) },
+			});
+
+			expect(response.json()).toEqual({ success: true });
+			expect((await readDoseRows()).every((row) => row.dismissed)).toBe(true);
+		});
+
+		it("skips every taken row of the dose through the owner route", async () => {
+			await insertDose(canonicalDoseId(19), "taken");
+			await insertDose(legacyDoseId(19), "taken");
+
+			await app.inject({ method: "POST", url: "/doses/skip", payload: { doseId: canonicalDoseId(19) } });
+
+			expect(await readDoseRows()).toEqual(
+				[
+					{ doseId: canonicalDoseId(19), dismissed: true },
+					{ doseId: legacyDoseId(19), dismissed: true },
+				].sort((a, b) => a.doseId.localeCompare(b.doseId))
+			);
+		});
+
+		it("switches the taken legacy row behind a skipped canonical row in a notification skip and counts the dose once", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const result = await skipDosesForUser({ userId: USER_ID, doseIds: [canonicalDoseId(19)] });
+
+			expect(result).toEqual({ success: true, skippedCount: 1, alreadySkippedCount: 0, switchedFromTakenCount: 1 });
+			expect((await readDoseRows()).every((row) => row.dismissed)).toBe(true);
+		});
+
+		it("skips both taken rows in a notification skip and counts the dose once", async () => {
+			await insertDose(canonicalDoseId(19), "taken");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const result = await skipDosesForUser({ userId: USER_ID, doseIds: [legacyDoseId(19)] });
+
+			expect(result).toEqual({ success: true, skippedCount: 1, alreadySkippedCount: 0, switchedFromTakenCount: 1 });
+			expect((await readDoseRows()).every((row) => row.dismissed)).toBe(true);
+		});
+
+		it("does not dismiss a dose that has a taken row under another ID form", async () => {
+			await insertDose(canonicalDoseId(19), "skipped");
+			await insertDose(legacyDoseId(19), "taken");
+
+			const result = await dismissDosesForUser({ userId: USER_ID, doseIds: [canonicalDoseId(19)] });
+
+			expect(result).toEqual({ success: true, dismissedCount: 0, alreadyTakenCount: 1 });
+			expect(await readDoseRows()).toContainEqual({ doseId: legacyDoseId(19), dismissed: false });
 		});
 	});
 

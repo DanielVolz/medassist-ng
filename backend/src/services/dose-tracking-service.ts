@@ -270,21 +270,29 @@ export async function markDoseSkippedForUser(input: {
 }): Promise<"created" | "updated" | "already_skipped" | "invalid"> {
 	const doseId = canonicalizeDoseId(input.doseId);
 	if (await hasAsNeededAnchorForDoses(input.userId, [doseId])) return "invalid";
-	let existing = await findDoseTrackingRow(input.userId, doseId);
-	if (!existing) {
+	let existingRows = await findDoseTrackingRows(input.userId, doseId);
+	if (existingRows.length === 0) {
 		const inserted = await db
 			.insert(doseTracking)
 			.values({ userId: input.userId, doseId, markedBy: null, takenAt: new Date(0), dismissed: true })
 			.onConflictDoNothing({ target: [doseTracking.userId, doseTracking.doseId] })
 			.returning({ id: doseTracking.id });
 		if (inserted.length > 0) return "created";
-		existing = await findDoseTrackingRow(input.userId, doseId);
+		existingRows = await findDoseTrackingRows(input.userId, doseId);
 	}
-	if (!existing) return "already_skipped";
 	const updated = await db
 		.update(doseTracking)
 		.set({ dismissed: true })
-		.where(and(eq(doseTracking.id, existing.id), eq(doseTracking.dismissed, false)))
+		.where(
+			and(
+				eq(doseTracking.userId, input.userId),
+				inArray(
+					doseTracking.id,
+					existingRows.map((row) => row.id)
+				),
+				eq(doseTracking.dismissed, false)
+			)
+		)
 		.returning({ id: doseTracking.id });
 	return updated.length > 0 ? "updated" : "already_skipped";
 }
@@ -298,9 +306,9 @@ export async function skipDosesForUser(input: { userId: number; doseIds: string[
 	let switchedFromTakenCount = 0;
 
 	for (const doseId of input.doseIds.map(canonicalizeDoseId)) {
-		let existing = await findDoseTrackingRow(input.userId, doseId);
+		let existingRows = await findDoseTrackingRows(input.userId, doseId);
 
-		if (!existing) {
+		if (existingRows.length === 0) {
 			try {
 				await db.insert(doseTracking).values({
 					userId: input.userId,
@@ -315,19 +323,21 @@ export async function skipDosesForUser(input: { userId: number; doseIds: string[
 				if (!isDoseTrackingUniqueConflict(error)) {
 					throw error;
 				}
-				existing = await findDoseTrackingRow(input.userId, doseId);
-				if (!existing) {
+				existingRows = await findDoseTrackingRows(input.userId, doseId);
+				if (existingRows.length === 0) {
 					throw error;
 				}
 			}
 		}
 
-		if (existing.dismissed) {
+		// Every taken row of the dose becomes skipped; a taken sibling would keep consuming stock otherwise.
+		const takenRows = existingRows.filter((row) => !row.dismissed);
+		if (takenRows.length === 0) {
 			alreadySkippedCount++;
 			continue;
 		}
 
-		if (hasRealTakenTimestamp(existing.takenAt)) {
+		if (takenRows.some((row) => hasRealTakenTimestamp(row.takenAt))) {
 			switchedFromTakenCount++;
 		}
 
@@ -339,7 +349,15 @@ export async function skipDosesForUser(input: { userId: number; doseIds: string[
 				takenSource: "manual",
 				markedBy: null,
 			})
-			.where(eq(doseTracking.id, existing.id));
+			.where(
+				and(
+					eq(doseTracking.userId, input.userId),
+					inArray(
+						doseTracking.id,
+						takenRows.map((row) => row.id)
+					)
+				)
+			);
 		skippedCount++;
 	}
 

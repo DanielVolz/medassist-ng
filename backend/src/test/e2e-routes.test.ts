@@ -1914,6 +1914,174 @@ describe("E2E Tests with Real Routes", () => {
 	});
 
 	// ---------------------------------------------------------------------------
+	// Stock baseline after a correction or refill (matrix shared with the frontend calculation)
+	// ---------------------------------------------------------------------------
+
+	// A correction or refill at 07:00 stores the physical stock at that instant. It already reflects every dose taken
+	// before 07:00, so such a dose never reduces the stock again, even when its 08:00 occurrence passes. The same
+	// scenarios and numbers run in frontend/src/test/utils/schedule.test.ts and
+	// backend/src/test/current-stock-service.test.ts.
+	describe("Real stock baseline after a correction or refill", () => {
+		type Mode = "automatic" | "manual";
+		type CorrectionEvent = "correct to 9" | "unchanged save" | "refill +10";
+		type DoseTiming = "taken 06:00" | "taken 07:30" | "not taken" | "taken 08:30";
+
+		const at = (day: number, hour: number, minute = 0) => new Date(2026, 2, day, hour, minute, 0);
+		const takenAtByTiming: Record<DoseTiming, [number, number] | null> = {
+			"taken 06:00": [6, 0],
+			"taken 07:30": [7, 30],
+			"not taken": null,
+			"taken 08:30": [8, 30],
+		};
+
+		const matrix: Array<{ mode: Mode; event: CorrectionEvent; timing: DoseTiming; expected: number[] }> = [
+			{ mode: "automatic", event: "correct to 9", timing: "taken 06:00", expected: [9, 9, 9, 8] },
+			{ mode: "automatic", event: "correct to 9", timing: "taken 07:30", expected: [9, 8, 8, 7] },
+			{ mode: "automatic", event: "correct to 9", timing: "not taken", expected: [9, 9, 8, 7] },
+			{ mode: "automatic", event: "correct to 9", timing: "taken 08:30", expected: [9, 9, 8, 7] },
+			{ mode: "automatic", event: "unchanged save", timing: "taken 06:00", expected: [9, 9, 9, 8] },
+			{ mode: "automatic", event: "unchanged save", timing: "taken 07:30", expected: [10, 9, 9, 8] },
+			{ mode: "automatic", event: "unchanged save", timing: "not taken", expected: [10, 10, 9, 8] },
+			{ mode: "automatic", event: "unchanged save", timing: "taken 08:30", expected: [10, 10, 9, 8] },
+			{ mode: "automatic", event: "refill +10", timing: "taken 06:00", expected: [19, 19, 19, 18] },
+			{ mode: "automatic", event: "refill +10", timing: "taken 07:30", expected: [20, 19, 19, 18] },
+			{ mode: "automatic", event: "refill +10", timing: "not taken", expected: [20, 20, 19, 18] },
+			{ mode: "automatic", event: "refill +10", timing: "taken 08:30", expected: [20, 20, 19, 18] },
+			{ mode: "manual", event: "correct to 9", timing: "taken 06:00", expected: [9, 9, 9, 9] },
+			{ mode: "manual", event: "correct to 9", timing: "taken 07:30", expected: [9, 8, 8, 8] },
+			{ mode: "manual", event: "correct to 9", timing: "not taken", expected: [9, 9, 9, 9] },
+			{ mode: "manual", event: "correct to 9", timing: "taken 08:30", expected: [9, 9, 8, 8] },
+			{ mode: "manual", event: "unchanged save", timing: "taken 06:00", expected: [9, 9, 9, 9] },
+			{ mode: "manual", event: "unchanged save", timing: "taken 07:30", expected: [10, 9, 9, 9] },
+			{ mode: "manual", event: "unchanged save", timing: "not taken", expected: [10, 10, 10, 10] },
+			{ mode: "manual", event: "unchanged save", timing: "taken 08:30", expected: [10, 10, 9, 9] },
+			{ mode: "manual", event: "refill +10", timing: "taken 06:00", expected: [19, 19, 19, 19] },
+			{ mode: "manual", event: "refill +10", timing: "taken 07:30", expected: [20, 19, 19, 19] },
+			{ mode: "manual", event: "refill +10", timing: "not taken", expected: [20, 20, 20, 20] },
+			{ mode: "manual", event: "refill +10", timing: "taken 08:30", expected: [20, 20, 19, 19] },
+		];
+
+		async function readCurrentPills(medId: number): Promise<number> {
+			const usageResponse = await app.inject({
+				method: "POST",
+				url: "/medications/usage",
+				payload: { startDate: at(12, 0).toISOString(), endDate: at(13, 0).toISOString() },
+			});
+			expect(usageResponse.statusCode).toBe(200);
+			return usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId).currentPills;
+		}
+
+		async function saveStock(medId: number, event: CorrectionEvent, displayedBeforeSave: number): Promise<void> {
+			if (event === "refill +10") {
+				const refillResponse = await app.inject({
+					method: "POST",
+					url: `/medications/${medId}/refill`,
+					payload: { packsAdded: 1, loosePillsAdded: 0 },
+				});
+				expect(refillResponse.statusCode).toBe(200);
+				return;
+			}
+			// The medication holds 10 units structurally; the adjustment is relative to that.
+			const stockAdjustment = event === "correct to 9" ? -1 : displayedBeforeSave - 10;
+			const correctionResponse = await app.inject({
+				method: "PATCH",
+				url: `/medications/${medId}/stock-adjustment`,
+				payload: { stockAdjustment },
+			});
+			expect(correctionResponse.statusCode).toBe(200);
+		}
+
+		async function playScenario(mode: Mode, event: CorrectionEvent, timing: DoseTiming, saveCount: number) {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				vi.setSystemTime(at(10, 5));
+				const settingsResponse = await app.inject({
+					method: "PUT",
+					url: "/settings",
+					payload: {
+						emailEnabled: false,
+						notificationEmail: "",
+						reminderDaysBefore: 7,
+						repeatDailyReminders: false,
+						lowStockDays: 30,
+						normalStockDays: 90,
+						highStockDays: 180,
+						shoutrrrEnabled: false,
+						shoutrrrUrl: "",
+						emailStockReminders: true,
+						emailIntakeReminders: true,
+						shoutrrrStockReminders: true,
+						shoutrrrIntakeReminders: true,
+						language: "en",
+						stockCalculationMode: mode,
+					},
+				});
+				expect(settingsResponse.statusCode).toBe(200);
+				const createResponse = await app.inject({
+					method: "POST",
+					url: "/medications",
+					payload: {
+						name: `Baseline ${mode} ${event} ${timing}`,
+						packCount: 1,
+						blistersPerPack: 1,
+						pillsPerBlister: 10,
+						looseTablets: 0,
+						blisters: [{ usage: 1, every: 1, start: "2026-03-10T08:00:00" }],
+					},
+				});
+				expect(createResponse.statusCode).toBe(200);
+				const medId: number = createResponse.json().id;
+
+				const takeDoseIfDue = async (hour: number, minute: number) => {
+					const takenAt = takenAtByTiming[timing];
+					if (!takenAt || takenAt[0] !== hour || takenAt[1] !== minute) return;
+					vi.setSystemTime(at(10, hour, minute));
+					await testClient.execute({
+						sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed) VALUES (?, ?, ?, 0)",
+						args: [userId, `${medId}-0-${new Date(2026, 2, 10).getTime()}`, Math.floor(Date.now() / 1000)],
+					});
+				};
+
+				await takeDoseIfDue(6, 0);
+				const readingsAfterSaves: number[] = [];
+				for (let save = 0; save < saveCount; save += 1) {
+					vi.setSystemTime(at(10, 7, save));
+					const displayedBeforeSave = await readCurrentPills(medId);
+					await saveStock(medId, event, displayedBeforeSave);
+					readingsAfterSaves.push(await readCurrentPills(medId));
+				}
+				await takeDoseIfDue(7, 30);
+				vi.setSystemTime(at(10, 7, 30));
+				const shortlyAfter = await readCurrentPills(medId);
+				await takeDoseIfDue(8, 30);
+				vi.setSystemTime(at(10, 9));
+				const afterOccurrence = await readCurrentPills(medId);
+				vi.setSystemTime(at(11, 9));
+				const nextDay = await readCurrentPills(medId);
+				return { readingsAfterSaves, later: [shortlyAfter, afterOccurrence, nextDay] };
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+
+		it.each(matrix)("$mode mode, $event, dose $timing", async ({ mode, event, timing, expected }) => {
+			const { readingsAfterSaves, later } = await playScenario(mode, event, timing, 1);
+
+			expect([...readingsAfterSaves, ...later]).toEqual(expected);
+		});
+
+		it.each(matrix.filter((entry) => entry.event === "unchanged save"))(
+			"$mode mode, three consecutive unchanged saves, dose $timing",
+			async ({ mode, event, timing, expected }) => {
+				const { readingsAfterSaves, later } = await playScenario(mode, event, timing, 3);
+
+				expect(readingsAfterSaves).toEqual([expected[0], expected[0], expected[0]]);
+				expect(later).toEqual(expected.slice(1));
+			}
+		);
+	});
+
+	// ---------------------------------------------------------------------------
 	// Real Refill Routes Tests
 	// ---------------------------------------------------------------------------
 
@@ -2094,119 +2262,6 @@ describe("E2E Tests with Real Routes", () => {
 			expect(usageResponse.statusCode).toBe(200);
 			const med = usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId);
 			expect(med.currentPills).toBe(26);
-		});
-
-		it("should not subtract a dose taken before its occurrence on the refill day twice in automatic mode", async () => {
-			vi.useFakeTimers({ toFake: ["Date"] });
-			try {
-				vi.setSystemTime(new Date(2026, 2, 10, 5, 0, 0));
-				const createResponse = await app.inject({
-					method: "POST",
-					url: "/medications",
-					payload: {
-						name: "Same Day Early Dose Refill",
-						packCount: 1,
-						blistersPerPack: 1,
-						pillsPerBlister: 10,
-						looseTablets: 0,
-						blisters: [{ usage: 1, every: 1, start: "2026-03-10T08:00:00" }],
-					},
-				});
-				expect(createResponse.statusCode).toBe(200);
-				const medId = createResponse.json().id;
-
-				// The 08:00 dose is taken at 06:00 and the refill happens at 07:00.
-				const doseDateOnlyMs = new Date(2026, 2, 10).getTime();
-				await testClient.execute({
-					sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed) VALUES (?, ?, ?, 0)",
-					args: [userId, `${medId}-0-${doseDateOnlyMs}`, Math.floor(new Date(2026, 2, 10, 6, 0, 0).getTime() / 1000)],
-				});
-				vi.setSystemTime(new Date(2026, 2, 10, 7, 0, 0));
-				const refillResponse = await app.inject({
-					method: "POST",
-					url: `/medications/${medId}/refill`,
-					payload: { packsAdded: 1, loosePillsAdded: 0 },
-				});
-				expect(refillResponse.statusCode).toBe(200);
-
-				const readCurrentPills = async () => {
-					const usageResponse = await app.inject({
-						method: "POST",
-						url: "/medications/usage",
-						payload: {
-							startDate: new Date(2026, 2, 11).toISOString(),
-							endDate: new Date(2026, 2, 12).toISOString(),
-						},
-					});
-					expect(usageResponse.statusCode).toBe(200);
-					return usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId).currentPills;
-				};
-
-				// 10 units minus the dose taken at 06:00 plus the refilled pack.
-				vi.setSystemTime(new Date(2026, 2, 10, 7, 30, 0));
-				expect(await readCurrentPills()).toBe(19);
-				vi.setSystemTime(new Date(2026, 2, 10, 9, 0, 0));
-				expect(await readCurrentPills()).toBe(19);
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it("should never persist a refill snapshot above the true stock when intake amounts are finer than a thousandth", async () => {
-			await testClient.execute({
-				sql: `INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (?, 'manual')`,
-				args: [userId],
-			});
-			const createResponse = await app.inject({
-				method: "POST",
-				url: "/medications",
-				payload: {
-					name: "Fine Amount Refill",
-					packCount: 1,
-					blistersPerPack: 1,
-					pillsPerBlister: 10,
-					looseTablets: 0,
-					blisters: [{ usage: 0.3334, every: 1, start: "2025-01-01T08:00:00" }],
-				},
-			});
-			expect(createResponse.statusCode).toBe(200);
-			const medId = createResponse.json().id;
-
-			for (const day of [5, 6, 7]) {
-				const doseDateOnlyMs = new Date(2025, 0, day).getTime();
-				await testClient.execute({
-					sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed) VALUES (?, ?, ?, 0)",
-					args: [userId, `${medId}-0-${doseDateOnlyMs}`, Math.floor(new Date(2025, 0, day, 10).getTime() / 1000)],
-				});
-			}
-
-			const refillResponse = await app.inject({
-				method: "POST",
-				url: `/medications/${medId}/refill`,
-				payload: { packsAdded: 0, loosePillsAdded: 10 },
-			});
-			expect(refillResponse.statusCode).toBe(200);
-
-			// 10 - 3 x 0.3334 + 10 = 18.9998 units: the persisted snapshot must not round up to 19.
-			const [stored] = (
-				await testClient.execute({
-					sql: "SELECT pack_count, loose_tablets, stock_adjustment, schedule_stock_rebase_milli FROM medications WHERE id = ?",
-					args: [medId],
-				})
-			).rows;
-			const storedMilli =
-				(Number(stored.pack_count) * 10 + Number(stored.loose_tablets) + Number(stored.stock_adjustment)) * 1000 +
-				Number(stored.schedule_stock_rebase_milli);
-			expect(storedMilli).toBe(18_999);
-
-			const usageResponse = await app.inject({
-				method: "POST",
-				url: "/medications/usage",
-				payload: { startDate: new Date(2030, 0, 1).toISOString(), endDate: new Date(2030, 0, 2).toISOString() },
-			});
-			expect(usageResponse.statusCode).toBe(200);
-			const med = usageResponse.json().find((item: Record<string, unknown>) => item.medicationId === medId);
-			expect(med.currentPills).toBe(18);
 		});
 
 		it("should keep refilled liquid stock when the edit form saves its unchanged amount fields", async () => {

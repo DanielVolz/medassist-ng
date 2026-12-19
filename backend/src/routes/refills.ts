@@ -10,11 +10,7 @@ import {
 	getActiveAsNeededStockEffectMilli,
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
-import {
-	computeMedicationConsumed,
-	computeMedicationCurrentStockRaw,
-	floorToStockMilli,
-} from "../services/current-stock.js";
+import { computeMedicationCurrentStockRaw, floorToStockMilli } from "../services/current-stock.js";
 import type { AuthUser } from "../types/fastify.js";
 import {
 	applyOpenApiRouteStandards,
@@ -240,17 +236,10 @@ export async function refillRoutes(app: FastifyInstance) {
 					asNeededStockEffectMilli: activeEffectMilli,
 					nowMs: refillBaselineAt.getTime(),
 				});
+				// The snapshot is the physical stock at the refill instant. Doses taken before it are already part of
+				// stockBeforeRefill and no longer count against the new baseline, so nothing is retained.
 				const stockAfterRefill = stockBeforeRefill + totalPillsAdded;
-				// Doses taken ahead of schedule stay counted after the baseline reset. They are already part of
-				// stockBeforeRefill, so the stored stock must include them to avoid subtracting them twice.
-				const retainedConsumption = computeMedicationConsumed({
-					medication: { ...current, lastStockCorrectionAt: refillBaselineAt },
-					doses,
-					stockCalculationMode,
-					nowMs: refillBaselineAt.getTime(),
-				});
-				const targetCurrentStock = stockAfterRefill + retainedConsumption;
-				const targetMilli = floorToStockMilli(targetCurrentStock);
+				const targetMilli = floorToStockMilli(stockAfterRefill);
 				if (!Number.isSafeInteger(targetMilli)) return "unresolvable" as const;
 				const targetWhole = Math.trunc(targetMilli / 1000);
 				const rebaseMilli = targetMilli - targetWhole * 1000;

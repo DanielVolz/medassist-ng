@@ -131,7 +131,7 @@ The app derives the quantity unit and valid step from the current medication pac
 
 Measurable events are rejected atomically when current stock is zero, insufficient, or cannot be resolved safely. No event or partial stock change is retained. Check the real supply, use a stock correction to set the physical count, or add a refill before starting a new intent.
 
-A stock correction treats the submitted stock as the new physical baseline. A refill first adds its quantity to the complete transaction-visible current stock and then establishes that result as the baseline. Active as-needed effects already included in either physical count remain factual history but receive a durable zero stock effect, so they are not subtracted twice. A topical application remains zero-effect throughout these operations.
+A stock correction treats the submitted stock as the new physical baseline, so scheduled doses already marked as taken before it are part of that count and are never subtracted again, even when their scheduled time passes later. A refill first adds its quantity to the complete transaction-visible current stock and then establishes that result as the baseline. Active as-needed effects already included in either physical count remain factual history but receive a durable zero stock effect, so they are not subtracted twice. A topical application remains zero-effect throughout these operations.
 
 ### Retries, reversal, and journals
 

@@ -56,7 +56,7 @@ function computeMedicationStoredStock(medication: MedicationRow): number {
 }
 
 /** Consumption counted against the stored stock since the medication's last stock correction. */
-export function computeMedicationConsumed(options: CurrentStockOptions): number {
+function computeMedicationConsumed(options: CurrentStockOptions): number {
 	const { medication, doses, stockCalculationMode, nowMs = Date.now() } = options;
 
 	const schedule = normalizeMedicationSchedule(medication);
@@ -111,14 +111,24 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 					continue;
 				}
 
-				// Occurrences already counted above are not counted again for their recorded dose.
-				if (parsedDose.timestampMs <= lastAutoConsumedDateMs) continue;
-
-				// A dose belongs to the period after a correction when its scheduled occurrence follows the correction
-				// instant, so a dose taken early on the correction day is not dropped and then counted again once
-				// its occurrence passes.
+				// A stock correction stores the physical stock at its instant, which already reflects every dose taken
+				// before it. Such a dose must not be deducted again, neither when it is recorded nor when its
+				// scheduled occurrence passes.
+				const takenBeforeCorrection = stockCorrectionCutoff > 0 && getDoseTakenAtMs(dose) <= stockCorrectionCutoff;
 				const occurrenceMs = createOccurrenceAtDate(new Date(parsedDose.timestampMs), new Date(intakeStart));
-				if (stockCorrectionCutoff > 0 && occurrenceMs <= stockCorrectionCutoff) continue;
+
+				// Occurrences already counted above are not counted again for their recorded dose.
+				if (parsedDose.timestampMs <= lastAutoConsumedDateMs) {
+					const occurrenceCountedAutomatically =
+						occurrenceMs >= effectiveStart &&
+						occurrenceMs <= nowMs &&
+						getNextScheduledOccurrenceTime(intake, occurrenceMs) === occurrenceMs;
+					if (takenBeforeCorrection && occurrenceCountedAutomatically) consumed -= usage;
+					continue;
+				}
+
+				// An occurrence at or before the correction instant is part of the corrected stock as well.
+				if (takenBeforeCorrection || (stockCorrectionCutoff > 0 && occurrenceMs <= stockCorrectionCutoff)) continue;
 
 				consumed += usage;
 			}

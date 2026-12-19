@@ -584,4 +584,182 @@ describe("Report route as-needed audit data", () => {
 			});
 		});
 	});
+
+	describe("Report route doses recorded under both the legacy and the canonical dose ID", () => {
+		let cookie: string;
+		let ownerId: number;
+		let medicationId: number;
+		const originalTimezone = process.env.TZ;
+
+		const canonicalDoseId = (day: number, person?: string) =>
+			`${medicationId}-0-${Date.UTC(2026, 11, day)}${person ? `-${person}` : ""}`;
+		const legacyDoseId = (day: number, person?: string) =>
+			`${medicationId}-0-${new Date(2026, 11, day).getTime()}${person ? `-${person}` : ""}`;
+
+		beforeEach(async () => {
+			ownerId = await createTestUser(testClient, { username: "report-sibling-owner" });
+			cookie = await buildTestSessionCookie(app, ownerId, "report-sibling-owner");
+			medicationId = await seedMedication(ownerId, "Sibling medication");
+			await testClient.execute({
+				sql: "INSERT INTO user_settings (user_id, timezone) VALUES (?, 'Europe/Berlin')",
+				args: [ownerId],
+			});
+		});
+
+		afterEach(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+
+		async function seedRow(input: {
+			doseId: string;
+			state?: "taken" | "skipped";
+			source?: "manual" | "automatic";
+			takenHour?: number;
+			journal?: { mood: "good" | "bad" | "neutral"; note: string };
+		}) {
+			const skipped = input.state === "skipped";
+			const inserted = await testClient.execute({
+				sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed, taken_source) VALUES (?, ?, ?, ?, ?) RETURNING id",
+				args: [
+					ownerId,
+					input.doseId,
+					skipped ? 0 : Math.floor(Date.UTC(2026, 11, 19, input.takenHour ?? 8) / 1000),
+					skipped ? 1 : 0,
+					input.source ?? "manual",
+				],
+			});
+			if (!input.journal) return;
+			await testClient.execute({
+				sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note) VALUES (?, ?, ?, ?, ?, ?)",
+				args: [
+					ownerId,
+					Number(inserted.rows[0].id),
+					medicationId,
+					Math.floor(Date.UTC(2026, 11, 19, 8) / 1000),
+					input.journal.mood,
+					input.journal.note,
+				],
+			});
+		}
+
+		async function fetchReport(takenByFilter?: string[]) {
+			const response = await app.inject({
+				method: "POST",
+				url: "/medications/report-data",
+				headers: { cookie },
+				payload: {
+					medicationIds: [medicationId],
+					startDate: "2026-12-18T23:00:00.000Z",
+					endDate: "2026-12-20T23:00:00.000Z",
+					fromDay: "2026-12-19",
+					untilDay: "2026-12-21",
+					takenByFilter,
+				},
+			});
+			expect(response.statusCode, response.body).toBe(200);
+			return response.json()[medicationId];
+		}
+
+		it("counts a canonical row and its legacy sibling of one taken dose once", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: canonicalDoseId(19) });
+			await seedRow({ doseId: legacyDoseId(19), takenHour: 9 });
+			await seedRow({ doseId: canonicalDoseId(20) });
+
+			const report = await fetchReport();
+
+			expect(report.dosesTaken).toBe(2);
+			expect(report.dosesSkipped).toBe(0);
+		});
+
+		it.each([
+			["a skipped legacy sibling", "canonical", "legacy"],
+			["a skipped canonical sibling", "legacy", "canonical"],
+		])("lets the taken row win once over %s", async (_title, takenForm, skippedForm) => {
+			process.env.TZ = "Europe/Berlin";
+			const doseIdFor = (form: string) => (form === "legacy" ? legacyDoseId(19) : canonicalDoseId(19));
+			await seedRow({ doseId: doseIdFor(takenForm), state: "taken" });
+			await seedRow({ doseId: doseIdFor(skippedForm), state: "skipped" });
+
+			const report = await fetchReport();
+
+			expect(report.dosesTaken).toBe(1);
+			expect(report.dosesSkipped).toBe(0);
+		});
+
+		it("counts two skipped siblings of one dose once", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: canonicalDoseId(19), state: "skipped" });
+			await seedRow({ doseId: legacyDoseId(19), state: "skipped" });
+
+			const report = await fetchReport();
+
+			expect(report.dosesTaken).toBe(0);
+			expect(report.dosesSkipped).toBe(1);
+		});
+
+		it("takes the source of the effective row when siblings differ", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: legacyDoseId(19), source: "automatic" });
+			await seedRow({ doseId: canonicalDoseId(19), source: "manual" });
+
+			const report = await fetchReport();
+
+			expect(report.dosesTaken).toBe(1);
+			expect(report.automaticDosesTaken).toBe(0);
+		});
+
+		it("counts one dose per person when a person's dose exists under both ID forms", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: canonicalDoseId(19, "Alice") });
+			await seedRow({ doseId: legacyDoseId(19, "Alice") });
+			await seedRow({ doseId: canonicalDoseId(19, "Bob") });
+
+			expect((await fetchReport()).dosesTaken).toBe(2);
+			expect((await fetchReport(["alice"])).dosesTaken).toBe(1);
+		});
+
+		it("reports the journal entry of the sibling row when the effective row has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: canonicalDoseId(19), state: "taken" });
+			await seedRow({ doseId: legacyDoseId(19), state: "skipped", journal: { mood: "good", note: "Sibling note" } });
+
+			const report = await fetchReport();
+
+			expect(report.dosesTaken).toBe(1);
+			expect(report.journalEntries).toEqual([
+				expect.objectContaining({ dismissed: false, mood: "good", note: "Sibling note" }),
+			]);
+			expect(report.moodSummary.good).toBe(1);
+		});
+
+		it("reports only the effective row's journal entry when both siblings have one", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedRow({ doseId: legacyDoseId(19), journal: { mood: "bad", note: "Legacy note" } });
+			await seedRow({ doseId: canonicalDoseId(19), journal: { mood: "good", note: "Canonical note" } });
+
+			const report = await fetchReport();
+
+			expect(report.journalEntries).toHaveLength(1);
+			expect(report.journalEntries[0]).toEqual(expect.objectContaining({ mood: "good", note: "Canonical note" }));
+			expect(report.moodSummary).toEqual(expect.objectContaining({ good: 1, bad: 0 }));
+		});
+
+		it.each(["Europe/Berlin", "UTC"])(
+			"keeps unaffected single rows unchanged on a %s server",
+			async (serverTimezone) => {
+				process.env.TZ = serverTimezone;
+				await seedRow({ doseId: canonicalDoseId(19), journal: { mood: "good", note: "Canonical note" } });
+				await seedRow({ doseId: legacyDoseId(20), state: "skipped" });
+
+				const report = await fetchReport();
+
+				expect(report.dosesTaken).toBe(1);
+				expect(report.dosesSkipped).toBe(1);
+				expect(report.journalEntries).toHaveLength(1);
+				expect(report.moodSummary.good).toBe(1);
+			}
+		);
+	});
 });

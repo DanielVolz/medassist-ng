@@ -68,6 +68,11 @@ export function useRefill(): UseRefillReturn {
 	// Identifies the current refill dialog session and submit. Opening, resetting, dismissing, and
 	// submitting advance it so a response that arrives later can tell it is obsolete.
 	const refillGenerationRef = useRef(0);
+	// Identifies the latest refill history request. Only that request may write the history, so a slow
+	// response for another medication or an earlier refill cannot overwrite a newer one.
+	const historyRequestRef = useRef(0);
+	// Same purpose for the stock correction dialog and its submit.
+	const editStockGenerationRef = useRef(0);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
@@ -103,8 +108,10 @@ export function useRefill(): UseRefillReturn {
 	const clearRefillState = useCallback(() => {
 		setShowRefillModal(false);
 		resetRefillForm();
+		historyRequestRef.current += 1;
 		setRefillHistory([]);
 		setRefillHistoryExpanded(false);
+		editStockGenerationRef.current += 1;
 		setShowEditStockModal(false);
 		setEditStockFullBlisters(0);
 		setEditStockPartialBlisterPills(0);
@@ -116,17 +123,20 @@ export function useRefill(): UseRefillReturn {
 	// Load refill history for a medication
 	const loadRefillHistory = useCallback(
 		async (medId: number) => {
+			historyRequestRef.current += 1;
+			const request = historyRequestRef.current;
+			let history: RefillEntry[] = [];
 			try {
 				const res = await authFetch(`/api/medications/${medId}/refills`);
 				if (res.ok) {
 					const data = await res.json();
-					setRefillHistory(Array.isArray(data) ? data : data.refills || []);
-				} else {
-					setRefillHistory([]);
+					history = Array.isArray(data) ? data : data.refills || [];
 				}
 			} catch {
-				setRefillHistory([]);
+				// A failed load shows an empty history.
 			}
+			if (historyRequestRef.current !== request) return;
+			setRefillHistory(history);
 		},
 		[authFetch]
 	);
@@ -139,7 +149,9 @@ export function useRefill(): UseRefillReturn {
 	}, []);
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
 	const dismissEditStockModal = useCallback(() => {
+		editStockGenerationRef.current += 1;
 		setShowEditStockModal(false);
+		setEditStockSaving(false);
 	}, []);
 	const { closeModal: closeEditStockModal } = useModalHistory(showEditStockModal, "editStock", dismissEditStockModal);
 
@@ -150,10 +162,13 @@ export function useRefill(): UseRefillReturn {
 			refillGenerationRef.current += 1;
 			const generation = refillGenerationRef.current;
 			const isObsolete = () => refillGenerationRef.current !== generation;
+			// A newer refill makes any pending history response stale; its own success reloads the history.
+			historyRequestRef.current += 1;
 			setRefillSaving(true);
 			setRefillError(null);
+			let res: Response;
 			try {
-				const res = await authFetch(`/api/medications/${medId}/refill`, {
+				res = await authFetch(`/api/medications/${medId}/refill`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({
@@ -163,30 +178,34 @@ export function useRefill(): UseRefillReturn {
 						usePrescription,
 					}),
 				});
-				if (isObsolete()) {
-					// The dialog was closed or reopened while the request was pending. The refill itself was
-					// still recorded, so refresh the medications, but leave the dialog and the refill history
-					// (which may now belong to another medication) untouched.
-					if (res.ok) loadMeds();
-					return;
-				}
-				if (res.ok) {
-					resetRefillForm();
-					closeRefillModal();
-					// Reload medications to get updated stock
-					loadMeds();
-					// Reload refill history
-					await loadRefillHistory(medId);
-				} else {
-					// 409 means the medication or its prescription refills changed; the user must reload.
-					// Shown inline because the refill dialog covers the global feedback stack.
-					setRefillError(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
-				}
 			} catch {
 				if (isObsolete()) return;
 				setRefillError(t("refill.errors.failed"));
+				setRefillSaving(false);
+				return;
 			}
-			setRefillSaving(false);
+			if (isObsolete()) {
+				// The dialog was closed or reopened while the request was pending. The refill itself was
+				// still recorded, so refresh the medications, but leave the dialog and the refill history
+				// (which may now belong to another medication) untouched.
+				if (res.ok) loadMeds();
+				return;
+			}
+			if (!res.ok) {
+				// 409 means the medication or its prescription refills changed; the user must reload.
+				// Shown inline because the refill dialog covers the global feedback stack.
+				setRefillError(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
+				setRefillSaving(false);
+				return;
+			}
+			// resetRefillForm also clears the saving flag and makes this submit obsolete, so nothing after the
+			// history refresh may touch the dialog state. The history load guards its own write.
+			resetRefillForm();
+			closeRefillModal();
+			// Reload medications to get updated stock
+			loadMeds();
+			// Reload refill history
+			await loadRefillHistory(medId);
 		},
 		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, t]
 	);
@@ -195,6 +214,9 @@ export function useRefill(): UseRefillReturn {
 	const submitStockCorrection = useCallback(
 		async (medId: number, selectedMed: Medication, loadMeds: () => void) => {
 			if (!selectedMed) return;
+			editStockGenerationRef.current += 1;
+			const generation = editStockGenerationRef.current;
+			const isObsolete = () => editStockGenerationRef.current !== generation;
 			setEditStockSaving(true);
 			try {
 				const isTubePackage = isTubePackageType(selectedMed.packageType);
@@ -311,15 +333,23 @@ export function useRefill(): UseRefillReturn {
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(patchBody),
 				});
+				if (isObsolete()) {
+					// The dialog was dismissed or reopened while the request was pending. The correction itself
+					// was still stored, so refresh the medications, but leave the current dialog untouched.
+					if (res.ok) loadMeds();
+					return;
+				}
+				setEditStockSaving(false);
 				if (res.ok) {
 					closeEditStockModal();
 					// Reload medications to get updated stock
 					loadMeds();
 				}
 			} catch {
-				// ignore
+				// A failed correction keeps the dialog open so it can be retried.
+				if (isObsolete()) return;
+				setEditStockSaving(false);
 			}
-			setEditStockSaving(false);
 		},
 		[authFetch, editStockFullBlisters, editStockPartialBlisterPills, editStockLoosePills, closeEditStockModal]
 	);
@@ -331,6 +361,8 @@ export function useRefill(): UseRefillReturn {
 
 	const openEditStockModal = useCallback((selectedMed: Medication, coverage: { all: Coverage[] }) => {
 		if (!selectedMed) return;
+		editStockGenerationRef.current += 1;
+		setEditStockSaving(false);
 		setEditStockMedication(selectedMed);
 		const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
 		const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);

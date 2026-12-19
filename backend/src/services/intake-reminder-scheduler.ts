@@ -83,6 +83,32 @@ function getIntakeReminderStateKey(
 	return `user_${userId}:dose:${buildDoseIdForIntake(intake)}:${intake.intakeTime.getTime()}`;
 }
 
+/**
+ * Finds a persisted reminder entry under its current key or under the keys earlier versions wrote, so an
+ * upgrade does not repeat reminders that were already sent: the local-midnight dose ID of the server's time
+ * zone, and the medication-name format before dose IDs were part of the key.
+ */
+function findIntakeReminderEntry(
+	state: IntakeReminderState,
+	userId: number,
+	intake: UpcomingIntake & { medicationId: number; blisterIndex: number }
+): IntakeReminderState["reminders"][string] | undefined {
+	const intakeTimeMs = intake.intakeTime.getTime();
+	const intakeDate = intake.intakeTime;
+	const localMidnightMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
+	const localMidnightDoseId = buildDoseId(intake.medicationId, intake.blisterIndex, localMidnightMs, intake.takenBy);
+	const candidateKeys = [
+		getIntakeReminderStateKey(userId, intake),
+		`user_${userId}:dose:${localMidnightDoseId}:${intakeTimeMs}`,
+		`user_${userId}:${intake.medName}:${intakeTimeMs}`,
+	];
+	for (const key of candidateKeys) {
+		const entry = state.reminders[key];
+		if (entry) return entry;
+	}
+	return undefined;
+}
+
 async function getUsernameForLog(userId: number): Promise<string> {
 	const user = await db.select({ username: users.username }).from(users).where(eq(users.id, userId));
 	const username = user[0]?.username?.trim();
@@ -675,8 +701,7 @@ export async function checkAndSendIntakeRemindersForUser(
 
 	for (const intake of allUpcoming) {
 		const key = getIntakeReminderStateKey(settings.userId, intake);
-		const legacyKey = `user_${settings.userId}:${intake.medName}:${intake.intakeTime.getTime()}`;
-		const existingEntry = state.reminders[key] ?? state.reminders[legacyKey];
+		const existingEntry = findIntakeReminderEntry(state, settings.userId, intake);
 		const intakeTimeMs = intake.intakeTime.getTime();
 		const isIntakePast = intakeTimeMs < nowMs;
 
@@ -1037,8 +1062,7 @@ export async function checkAndSendIntakeRemindersForUser(
 		// Update or create entries for sent reminders
 		for (const intake of deliveredReminders) {
 			const key = getIntakeReminderStateKey(settings.userId, intake);
-			const legacyKey = `user_${settings.userId}:${intake.medName}:${intake.intakeTime.getTime()}`;
-			const existing = state.reminders[key] ?? state.reminders[legacyKey];
+			const existing = findIntakeReminderEntry(state, settings.userId, intake);
 
 			if (existing) {
 				// Update existing entry

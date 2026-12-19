@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
-import { useFeedback } from "../context/FeedbackContext";
 import type { Coverage, Medication, RefillEntry } from "../types";
 import {
 	getMedTotal,
@@ -26,6 +25,7 @@ export interface UseRefillReturn {
 	usePrescriptionRefill: boolean;
 	setUsePrescriptionRefill: React.Dispatch<React.SetStateAction<boolean>>;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: RefillEntry[];
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
@@ -55,14 +55,14 @@ export interface UseRefillReturn {
 
 export function useRefill(): UseRefillReturn {
 	const { authFetch } = useAuth();
-	const { showFeedback } = useFeedback();
 	const { t } = useTranslation();
 	// Refill state
 	const [showRefillModal, setShowRefillModal] = useState(false);
-	const [refillPacks, setRefillPacks] = useState(1);
-	const [refillLoose, setRefillLoose] = useState(0);
-	const [usePrescriptionRefill, setUsePrescriptionRefill] = useState(false);
+	const [refillPacks, setRefillPacksValue] = useState(1);
+	const [refillLoose, setRefillLooseValue] = useState(0);
+	const [usePrescriptionRefill, setUsePrescriptionRefillValue] = useState(false);
 	const [refillSaving, setRefillSaving] = useState(false);
+	const [refillError, setRefillError] = useState<string | null>(null);
 	const [refillHistory, setRefillHistory] = useState<RefillEntry[]>([]);
 	const [refillHistoryExpanded, setRefillHistoryExpanded] = useState(false);
 
@@ -74,11 +74,26 @@ export function useRefill(): UseRefillReturn {
 	const [editStockSaving, setEditStockSaving] = useState(false);
 	const [editStockMedication, setEditStockMedication] = useState<Medication | null>(null);
 
+	// Editing the form invalidates a previously reported failure.
+	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback((value) => {
+		setRefillError(null);
+		setRefillPacksValue(value);
+	}, []);
+	const setRefillLoose: UseRefillReturn["setRefillLoose"] = useCallback((value) => {
+		setRefillError(null);
+		setRefillLooseValue(value);
+	}, []);
+	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback((value) => {
+		setRefillError(null);
+		setUsePrescriptionRefillValue(value);
+	}, []);
+
 	const resetRefillForm = useCallback(() => {
-		setRefillPacks(1);
-		setRefillLoose(0);
-		setUsePrescriptionRefill(false);
+		setRefillPacksValue(1);
+		setRefillLooseValue(0);
+		setUsePrescriptionRefillValue(false);
 		setRefillSaving(false);
+		setRefillError(null);
 	}, []);
 
 	const clearRefillState = useCallback(() => {
@@ -114,6 +129,7 @@ export function useRefill(): UseRefillReturn {
 
 	const dismissRefillModal = useCallback(() => {
 		setShowRefillModal(false);
+		setRefillError(null);
 	}, []);
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
 	const dismissEditStockModal = useCallback(() => {
@@ -126,6 +142,7 @@ export function useRefill(): UseRefillReturn {
 		async (medId: number, loadMeds: () => void, usePrescription: boolean = false) => {
 			if (refillPacks < 1 && refillLoose < 1) return;
 			setRefillSaving(true);
+			setRefillError(null);
 			try {
 				const res = await authFetch(`/api/medications/${medId}/refill`, {
 					method: "POST",
@@ -138,10 +155,7 @@ export function useRefill(): UseRefillReturn {
 					}),
 				});
 				if (res.ok) {
-					// Reset refill form
-					setRefillPacks(1);
-					setRefillLoose(0);
-					setUsePrescriptionRefill(false);
+					resetRefillForm();
 					closeRefillModal();
 					// Reload medications to get updated stock
 					loadMeds();
@@ -149,17 +163,15 @@ export function useRefill(): UseRefillReturn {
 					await loadRefillHistory(medId);
 				} else {
 					// 409 means the medication or its prescription refills changed; the user must reload.
-					showFeedback({
-						message: t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"),
-						tone: "error",
-					});
+					// Shown inline because the refill dialog covers the global feedback stack.
+					setRefillError(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
 				}
 			} catch {
-				showFeedback({ message: t("refill.errors.failed"), tone: "error" });
+				setRefillError(t("refill.errors.failed"));
 			}
 			setRefillSaving(false);
 		},
-		[authFetch, refillPacks, refillLoose, closeRefillModal, loadRefillHistory, showFeedback, t]
+		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, t]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
@@ -348,6 +360,7 @@ export function useRefill(): UseRefillReturn {
 		usePrescriptionRefill,
 		setUsePrescriptionRefill,
 		refillSaving,
+		refillError,
 		refillHistory,
 		refillHistoryExpanded,
 		setRefillHistoryExpanded,

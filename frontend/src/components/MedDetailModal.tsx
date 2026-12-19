@@ -9,7 +9,7 @@
 /* biome-ignore-all lint/a11y/noLabelWithoutControl: modal uses label-styled wrappers with custom interactive rows */
 /* biome-ignore-all lint/style/noNestedTernary: stock/preview rendering keeps explicit branch mapping */
 
-import { ActionIcon } from "@mantine/core";
+import { ActionIcon, Alert } from "@mantine/core";
 import {
 	AlertTriangle,
 	Bell,
@@ -148,6 +148,7 @@ export interface MedDetailModalProps {
 	usePrescriptionRefill: boolean;
 	onUsePrescriptionRefillChange: (value: boolean) => void;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: RefillEntry[];
 	refillHistoryExpanded: boolean;
 	onRefillHistoryExpandedChange: (value: boolean) => void;
@@ -192,6 +193,7 @@ export function MedDetailModal({
 	usePrescriptionRefill,
 	onUsePrescriptionRefillChange,
 	refillSaving,
+	refillError,
 	refillHistory,
 	refillHistoryExpanded,
 	onRefillHistoryExpandedChange,
@@ -1395,6 +1397,12 @@ export function MedDetailModal({
 							</div>
 						)}
 					</div>
+
+					{refillError && (
+						<Alert className={classes["refill-error"]} color="red">
+							{refillError}
+						</Alert>
+					)}
 
 					<AppModalFooter>
 						<AppButton type="button" tone="secondary" onClick={onCloseRefillModal}>

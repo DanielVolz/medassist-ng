@@ -271,6 +271,7 @@ function AppContent() {
 		usePrescriptionRefill,
 		setUsePrescriptionRefill,
 		refillSaving,
+		refillError,
 		refillHistory,
 		refillHistoryExpanded,
 		setRefillHistoryExpanded,
@@ -809,6 +810,7 @@ function AppContent() {
 						usePrescriptionRefill={usePrescriptionRefill}
 						onUsePrescriptionRefillChange={setUsePrescriptionRefill}
 						refillSaving={refillSaving}
+						refillError={refillError}
 						refillHistory={refillHistory}
 						refillHistoryExpanded={refillHistoryExpanded}
 						onRefillHistoryExpandedChange={setRefillHistoryExpanded}

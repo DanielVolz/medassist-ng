@@ -144,6 +144,7 @@ export interface AppContextValue {
 	usePrescriptionRefill: boolean;
 	setUsePrescriptionRefill: React.Dispatch<React.SetStateAction<boolean>>;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: ReturnType<typeof useRefill>["refillHistory"];
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
@@ -528,6 +529,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 			usePrescriptionRefill: refill.usePrescriptionRefill,
 			setUsePrescriptionRefill: refill.setUsePrescriptionRefill,
 			refillSaving: refill.refillSaving,
+			refillError: refill.refillError,
 			refillHistory: refill.refillHistory,
 			refillHistoryExpanded: refill.refillHistoryExpanded,
 			setRefillHistoryExpanded: refill.setRefillHistoryExpanded,

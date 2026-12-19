@@ -59,6 +59,7 @@ const defaultProps = {
 	usePrescriptionRefill: false,
 	onUsePrescriptionRefillChange: vi.fn(),
 	refillSaving: false,
+	refillError: null,
 	refillHistory: [] as RefillEntry[],
 	refillHistoryExpanded: false,
 	onRefillHistoryExpandedChange: vi.fn(),
@@ -370,6 +371,21 @@ describe("MedDetailModal with refill modal", () => {
 		render(<MedDetailModal {...defaultProps} showRefillModal={true} />);
 
 		expect(getRefillDialog()).toBeInTheDocument();
+	});
+
+	it.each(["refill.errors.failed", "refill.errors.conflict"])(
+		"shows the refill error %s inside the refill dialog",
+		(message) => {
+			render(<MedDetailModal {...defaultProps} showRefillModal={true} refillError={message} />);
+
+			expect(within(getRefillDialog()).getByRole("alert")).toHaveTextContent(message);
+		}
+	);
+
+	it("shows no refill alert without a refill error", () => {
+		render(<MedDetailModal {...defaultProps} showRefillModal={true} refillError={null} />);
+
+		expect(within(getRefillDialog()).queryByRole("alert")).not.toBeInTheDocument();
 	});
 
 	it("calls onCloseRefillModal when refill modal closed", () => {

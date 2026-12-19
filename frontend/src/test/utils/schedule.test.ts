@@ -2594,8 +2594,10 @@ describe("calculateCoverage stockFloor", () => {
 		expect(entry.stockFloor).toBe(20);
 	});
 
-	it("absorbs floating point drift below a whole unit", () => {
-		// 10 - 10 * 0.7 evaluates to 2.999999999999999
+	it("reports 3 (not the drifted 2.999999999999999) for ten 0.7 doses from 10", () => {
+		// Ten consumed doses of 0.7 leave exactly 3 mathematically, but accumulating 0.7 ten times
+		// yields 2.999999999999999 in floating point. A raw Math.floor would show 2; the
+		// noise-tolerant stockFloor must show the correct 3.
 		const entry = coverageAfterManualDoses(10, 0.7, 10);
 
 		expect(entry.stockFloor).toBe(3);

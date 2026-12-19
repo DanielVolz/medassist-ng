@@ -276,7 +276,7 @@ describe("useRefill", () => {
 	it.each([
 		{ status: 409, message: "refill.errors.conflict" },
 		{ status: 400, message: "refill.errors.failed" },
-	])("keeps the refill modal open and reports a $status response", async ({ status, message }) => {
+	])("keeps the refill modal open and reports a $status response inline", async ({ status, message }) => {
 		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status });
 		const mockLoadMeds = vi.fn();
 		const { result } = renderHook(() => useRefill());
@@ -288,12 +288,14 @@ describe("useRefill", () => {
 			await result.current.submitRefill(1, mockLoadMeds);
 		});
 
-		expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message, tone: "error" });
+		expect(result.current.refillError).toBe(message);
+		expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
 		expect(result.current.showRefillModal).toBe(true);
+		expect(result.current.refillSaving).toBe(false);
 		expect(mockLoadMeds).not.toHaveBeenCalled();
 	});
 
-	it("reports a network failure while refilling", async () => {
+	it("reports a network failure while refilling inline", async () => {
 		(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
 		const { result } = renderHook(() => useRefill());
 		act(() => {
@@ -304,7 +306,79 @@ describe("useRefill", () => {
 			await result.current.submitRefill(1, vi.fn());
 		});
 
-		expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.failed", tone: "error" });
+		expect(result.current.refillError).toBe("refill.errors.failed");
+		expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+	});
+
+	describe("refill error lifecycle", () => {
+		async function openWithFailedRefill() {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status: 400 });
+			const hook = renderHook(() => useRefill());
+			act(() => {
+				hook.result.current.openRefillModal();
+			});
+			await act(async () => {
+				await hook.result.current.submitRefill(1, vi.fn());
+			});
+			expect(hook.result.current.refillError).toBe("refill.errors.failed");
+			return hook;
+		}
+
+		it.each([
+			["packs", (api: ReturnType<typeof useRefill>) => api.setRefillPacks(2)],
+			["loose pills", (api: ReturnType<typeof useRefill>) => api.setRefillLoose(3)],
+			["prescription toggle", (api: ReturnType<typeof useRefill>) => api.setUsePrescriptionRefill(true)],
+		])("clears the error when the %s input is edited", async (_name, edit) => {
+			const { result } = await openWithFailedRefill();
+
+			act(() => edit(result.current));
+
+			expect(result.current.refillError).toBeNull();
+		});
+
+		it("clears the error when the dialog is closed and reopened", async () => {
+			const { result } = await openWithFailedRefill();
+
+			act(() => result.current.closeRefillModal());
+			expect(result.current.refillError).toBeNull();
+
+			act(() => result.current.openRefillModal());
+			expect(result.current.refillError).toBeNull();
+		});
+
+		it("clears the error when retrying and keeps it cleared after a successful refill", async () => {
+			const { result } = await openWithFailedRefill();
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: () => Promise.resolve([]) });
+
+			await act(async () => {
+				await result.current.submitRefill(1, vi.fn());
+			});
+
+			expect(result.current.refillError).toBeNull();
+			expect(result.current.showRefillModal).toBe(false);
+		});
+
+		it("clears the error when a retry starts and reports the new failure", async () => {
+			const { result } = await openWithFailedRefill();
+			let resolveFetch: (value: { ok: boolean }) => void = () => {};
+			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+			);
+
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = result.current.submitRefill(1, vi.fn());
+			});
+			expect(result.current.refillError).toBeNull();
+
+			await act(async () => {
+				resolveFetch({ ok: false });
+				await pending;
+			});
+			expect(result.current.refillError).toBe("refill.errors.failed");
+		});
 	});
 
 	it("does not submit refill if both values are 0", async () => {

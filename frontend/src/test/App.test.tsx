@@ -189,6 +189,7 @@ describe("App", () => {
 			refillLoose: 0,
 			setRefillLoose: vi.fn(),
 			refillSaving: false,
+			refillError: null,
 			refillHistory: [],
 			refillHistoryExpanded: false,
 			setRefillHistoryExpanded: vi.fn(),

@@ -287,6 +287,7 @@ describe("useAppContext", () => {
 			usePrescriptionRefill: false,
 			setUsePrescriptionRefill: vi.fn(),
 			refillSaving: false,
+			refillError: null,
 			refillHistory: [],
 			refillHistoryExpanded: false,
 			setRefillHistoryExpanded: vi.fn(),

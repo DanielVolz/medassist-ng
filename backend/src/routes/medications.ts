@@ -20,6 +20,7 @@ import { findDoseTrackingRows } from "../services/dose-tracking-service.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
+import { getDoseIdLookupForms } from "../utils/dose-id.js";
 import {
 	ALLOWED_IMAGE_MIME_TYPES,
 	removeImageFiles,
@@ -50,6 +51,31 @@ import {
 } from "../utils/scheduler-utils.js";
 
 const IMAGES_DIR = resolve(getDataDir(), "images");
+
+type DoseMigration = { dose: typeof doseTracking.$inferSelect; newDoseId: string };
+
+/**
+ * Several rows of one dose (for example a legacy and a canonical row of the same day) can move to the same
+ * target ID. Keeps one per target, preferring a taken row over a skipped one and the oldest row on ties.
+ */
+function splitDuplicateDoseMigrations(migrations: DoseMigration[]): {
+	toApply: DoseMigration[];
+	duplicateRowIds: number[];
+} {
+	const winnerByTarget = new Map<string, DoseMigration>();
+	for (const migration of migrations) {
+		const winner = winnerByTarget.get(migration.newDoseId);
+		const migrationWins =
+			!winner ||
+			Number(migration.dose.dismissed) < Number(winner.dose.dismissed) ||
+			(migration.dose.dismissed === winner.dose.dismissed && migration.dose.id < winner.dose.id);
+		if (migrationWins) winnerByTarget.set(migration.newDoseId, migration);
+	}
+	const toApply = [...winnerByTarget.values()];
+	const winnerRowIds = new Set(toApply.map(({ dose }) => dose.id));
+	const duplicateRowIds = migrations.filter(({ dose }) => !winnerRowIds.has(dose.id)).map(({ dose }) => dose.id);
+	return { toApply, duplicateRowIds };
+}
 
 // New intake schema with per-intake takenBy
 const intakeSchema = z.object({
@@ -1045,19 +1071,29 @@ export async function medicationRoutes(app: FastifyInstance) {
 							const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
 							return [{ dose, newDoseId }];
 						});
-						const movingRowIds = new Set(migrations.map(({ dose }) => dose.id));
+						const { toApply, duplicateRowIds } = splitDuplicateDoseMigrations(migrations);
+						if (duplicateRowIds.length > 0) {
+							await db.delete(doseTracking).where(inArray(doseTracking.id, duplicateRowIds));
+						}
 
-						for (const { dose, newDoseId } of migrations) {
+						// A row may only move once the row sitting at its target has moved on (shifted schedules
+						// produce chains), otherwise the unique (user, dose ID) index rejects the rename.
+						const pendingByDoseId = new Map(toApply.map((migration) => [migration.dose.doseId, migration]));
+						const applyMigration = async ({ dose, newDoseId }: DoseMigration): Promise<void> => {
+							pendingByDoseId.delete(dose.doseId);
+							for (const targetForm of getDoseIdLookupForms(newDoseId)) {
+								const blockingMigration = pendingByDoseId.get(targetForm);
+								if (blockingMigration) await applyMigration(blockingMigration);
+							}
+
 							// A row may already exist for the target dose (for example a legacy and a canonical row
 							// for the same day); the unique (user, dose ID) index allows only one. Keep the taken one.
-							const collidingRows = (await findDoseTrackingRows(userId, newDoseId)).filter(
-								(row) => !movingRowIds.has(row.id)
-							);
+							const collidingRows = await findDoseTrackingRows(userId, newDoseId);
 							if (collidingRows.length > 0) {
 								const migratingRowWins = !dose.dismissed && collidingRows.every((row) => row.dismissed);
 								if (!migratingRowWins) {
 									await db.delete(doseTracking).where(eq(doseTracking.id, dose.id));
-									continue;
+									return;
 								}
 								await db.delete(doseTracking).where(
 									inArray(
@@ -1067,6 +1103,9 @@ export async function medicationRoutes(app: FastifyInstance) {
 								);
 							}
 							await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
+						};
+						for (const migration of toApply) {
+							if (pendingByDoseId.has(migration.dose.doseId)) await applyMigration(migration);
 						}
 					}
 				}

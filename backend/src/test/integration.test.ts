@@ -400,6 +400,112 @@ describe("Integration Tests", () => {
 			}
 		);
 
+		it.each([
+			["a taken legacy row before a skipped canonical row", "legacy", "taken", "canonical", "skipped", 0],
+			["a skipped legacy row before a taken canonical row", "legacy", "skipped", "canonical", "taken", 0],
+			["a taken canonical row before a skipped legacy row", "canonical", "taken", "legacy", "skipped", 0],
+			["a skipped canonical row before a taken legacy row", "canonical", "skipped", "legacy", "taken", 0],
+			["two skipped rows", "legacy", "skipped", "canonical", "skipped", 1],
+		])(
+			"should keep one row when two rows of the same day migrate to the same dose ID: %s",
+			async (_title, firstForm, firstState, secondForm, secondState, expectedDismissed) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Duplicate Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+						},
+					});
+					const medId = createRes.json().id;
+					const doseIdFor = (form: string) =>
+						form === "legacy" ? `${medId}-0-${new Date(2025, 9, 17).getTime()}` : `${medId}-0-${Date.UTC(2025, 9, 17)}`;
+					for (const [form, state] of [
+						[firstForm, firstState],
+						[secondForm, secondState],
+					]) {
+						await testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, ?, ?)",
+							args: [doseIdFor(form), state === "skipped" ? 1 : 0, state === "skipped" ? 0 : 1_760_000_000],
+						});
+					}
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: { name: "Duplicate Med", blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }] },
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const rows = await testClient.execute({
+						sql: "SELECT dose_id, dismissed FROM dose_tracking WHERE dose_id LIKE ?",
+						args: [`${medId}-%`],
+					});
+					expect(rows.rows).toHaveLength(1);
+					expect(rows.rows[0].dose_id).toBe(`${medId}-0-${Date.UTC(2025, 9, 18)}`);
+					expect(Number(rows.rows[0].dismissed)).toBe(expectedDismissed);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
+		it("should migrate chained dose IDs without a unique-index error when a target is itself moving", async () => {
+			// Mon/Wed -> Wed/Thu moves Monday 13 to Wednesday 15 and Wednesday 15 to Thursday 16.
+			const createRes = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Chain Med",
+					packCount: 1,
+					blistersPerPack: 1,
+					pillsPerBlister: 10,
+					intakes: [
+						{ usage: 1, every: 1, start: "2025-10-13T08:00:00", scheduleMode: "weekdays", weekdays: ["mon", "wed"] },
+					],
+				},
+			});
+			expect(createRes.statusCode, createRes.body).toBe(200);
+			const medId = createRes.json().id;
+			const mon13 = Date.UTC(2025, 9, 13);
+			const wed15 = Date.UTC(2025, 9, 15);
+			const thu16 = Date.UTC(2025, 9, 16);
+			await testClient.execute({
+				sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, 0, 1760000000), (999999999, ?, 1, 0)",
+				args: [`${medId}-0-${mon13}`, `${medId}-0-${wed15}`],
+			});
+
+			const response = await app.inject({
+				method: "PUT",
+				url: `/medications/${medId}`,
+				payload: {
+					name: "Chain Med",
+					intakes: [
+						{ usage: 1, every: 1, start: "2025-10-13T08:00:00", scheduleMode: "weekdays", weekdays: ["wed", "thu"] },
+					],
+				},
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			const rows = await testClient.execute({
+				sql: "SELECT dose_id, dismissed FROM dose_tracking WHERE dose_id LIKE ? ORDER BY dose_id",
+				args: [`${medId}-%`],
+			});
+			expect(
+				rows.rows.map((row: { dose_id: string; dismissed: number }) => [row.dose_id, Number(row.dismissed)])
+			).toEqual([
+				[`${medId}-0-${wed15}`, 0],
+				[`${medId}-0-${thu16}`, 1],
+			]);
+		});
+
 		it("should migrate dose IDs with person suffix when schedule changes", async () => {
 			// Create weekly medication with takenBy person
 			const createRes = await app.inject({

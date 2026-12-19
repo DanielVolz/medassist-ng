@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import {
 	canonicalizeDoseDayKey,
+	doseDayKeyToLocalDayStartMs,
 	getAsNeededQuantityProfile,
 	normalizeAppLanguage,
 	normalizeAsNeededQuantityMilli,
@@ -559,15 +560,25 @@ export async function importValidatedData(
 				}
 			}
 
+			// An export can hold a legacy and a canonical row for one dose. Keep one row per canonical ID, preferring
+			// taken over skipped, because the unique (user, dose ID) index would otherwise abort the whole import.
+			const doseRecords = new Map<
+				string,
+				{ dose: (typeof importData.doseHistory)[number]; newMedId: number; dayKeyMs: number }
+			>();
 			for (const dose of importData.doseHistory) {
 				const newMedId = exportIdToNewId.get(dose.medicationRef);
 				if (!newMedId) continue;
 
-				const scheduledFor = new Date(dose.scheduledTime);
 				// Exports carry the stored day key as an instant; legacy exports carry local midnight.
-				const dayKeyMs = canonicalizeDoseDayKey(scheduledFor.getTime());
+				const dayKeyMs = canonicalizeDoseDayKey(new Date(dose.scheduledTime).getTime());
 				const doseId = buildDoseId(newMedId, dose.scheduleIndex, dayKeyMs, dose.takenByPerson);
+				const keptRecord = doseRecords.get(doseId);
+				if (keptRecord && !(keptRecord.dose.dismissed && !dose.dismissed)) continue;
+				doseRecords.set(doseId, { dose, newMedId, dayKeyMs });
+			}
 
+			for (const [doseId, { dose, newMedId, dayKeyMs }] of doseRecords) {
 				const [insertedDose] = await tx
 					.insert(doseTracking)
 					.values({
@@ -585,7 +596,7 @@ export async function importValidatedData(
 					userId,
 					doseTrackingId: insertedDose.id,
 					medicationId: newMedId,
-					scheduledFor,
+					scheduledFor: new Date(doseDayKeyToLocalDayStartMs(dayKeyMs)),
 					journalNote: dose.journalNote,
 					journalMood: normalizeIntakeMood(dose.journalMood),
 					journalCreatedAt: dose.journalCreatedAt,

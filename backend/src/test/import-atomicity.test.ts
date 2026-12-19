@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type Client, createClient } from "@libsql/client";
 import Fastify, { type FastifyInstance } from "fastify";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { userSettings } from "../db/schema.js";
 import { buildExportSettings, exportUserData } from "../services/export-service.js";
 import {
@@ -505,6 +505,68 @@ describe("production import atomicity", () => {
 		expect((await app.inject({ method: "POST", url: "/import", payload: data })).statusCode).toBe(500);
 		expect(await snapshot()).toEqual(before);
 		expect(files()).toEqual(beforeFiles);
+	});
+
+	describe("scheduled dose rows with time zone dependent day keys", () => {
+		const originalTimezone = process.env.TZ;
+		const dose = (fields: Record<string, unknown>) => ({
+			medicationRef: "med-1",
+			scheduleIndex: 0,
+			takenAt: timestamp,
+			...fields,
+		});
+		const importDoseHistory = (doseHistory: unknown[]) =>
+			app.inject({ method: "POST", url: "/import", payload: { ...payload(), doseHistory } });
+		const readDoseRows = async () =>
+			(await client.execute("SELECT dose_id, dismissed FROM dose_tracking WHERE dose_id NOT LIKE 'as-needed:%'")).rows;
+
+		afterEach(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+
+		it("restores a journal note on the local day of a canonical dose west of UTC", async () => {
+			process.env.TZ = "America/New_York";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", journalNote: "Evening note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			const journal = await client.execute("SELECT scheduled_for FROM intake_journal WHERE note = 'Evening note'");
+			expect(Number(journal.rows[0].scheduled_for)).toBe(new Date(2026, 11, 19).getTime() / 1000);
+		});
+
+		it.each([
+			["a skipped legacy row before a taken canonical row", [true, false]],
+			["a taken legacy row before a skipped canonical row", [false, true]],
+		])("keeps the taken row for %s of the same dose", async (_title, [legacyDismissed, canonicalDismissed]) => {
+			process.env.TZ = "Europe/Berlin";
+			const legacyScheduledTime = new Date(2026, 11, 19).toISOString();
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: legacyScheduledTime, dismissed: legacyDismissed }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: canonicalDismissed }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(response.json().imported.doseHistory).toBe(1);
+			expect(await readDoseRows()).toEqual([
+				expect.objectContaining({ dose_id: expect.stringMatching(/^\d+-0-1797638400000$/), dismissed: 0 }),
+			]);
+		});
+
+		it("keeps the first of two skipped rows of the same dose", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: new Date(2026, 11, 19).toISOString(), dismissed: true }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: true }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([expect.objectContaining({ dismissed: 1 })]);
+		});
 	});
 
 	it.each(["/import/preview", "/import"])("rejects oversized JSON cleanly at %s", async (url) => {

@@ -225,6 +225,51 @@ describe("computeMedicationCurrentStock", () => {
 	});
 });
 
+describe("whole-unit stock floor", () => {
+	const originalTimezone = process.env.TZ;
+
+	beforeEach(() => {
+		process.env.TZ = "UTC";
+	});
+
+	afterEach(() => {
+		if (originalTimezone === undefined) {
+			delete process.env.TZ;
+		} else {
+			process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("is not floored one unit short by float noise from ten manually taken 0.7-unit doses", () => {
+		const fractionalMedication = medication({
+			packCount: 0,
+			looseTablets: 10,
+			intakesJson: JSON.stringify([
+				{ usage: 0.7, every: 1, start: "2026-03-10T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+			]),
+		});
+		const doses = Array.from({ length: 10 }, (_, day) =>
+			dose({ id: day + 1, doseId: buildDoseId(7, 0, new Date(2026, 2, 10 + day).getTime()) })
+		);
+		// 10 - (0.7 added ten times) is 2.999999999999999 without noise tolerance.
+		const options = { medication: fractionalMedication, doses, stockCalculationMode: "manual" as const };
+
+		expect(computeMedicationCurrentStockRaw(options)).toBe(3);
+		expect(computeMedicationCurrentStock(options)).toBe(3);
+	});
+
+	it("still floors a genuine remainder below the next whole unit", () => {
+		const options = {
+			medication: medication({ packCount: 0, looseTablets: 100, scheduleStockRebaseMilli: -40, intakesJson: "[]" }),
+			doses: [],
+			stockCalculationMode: "manual" as const,
+		};
+
+		expect(computeMedicationCurrentStockRaw(options)).toBe(99.96);
+		expect(computeMedicationCurrentStock(options)).toBe(99);
+	});
+});
+
 describe("consumption cutoff on the stock correction day", () => {
 	const originalTimezone = process.env.TZ;
 	let march10: number;

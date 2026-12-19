@@ -251,6 +251,27 @@ describe("buildSharedMedicationOverview", () => {
 		expect(overview[0]).toMatchObject({ currentStock: 19 });
 	});
 
+	it("is not floored one unit short by float noise from ten manually taken 0.7-unit doses", () => {
+		const overview = buildSharedMedicationOverview({
+			medications: [
+				medication({
+					packCount: 0,
+					looseTablets: 10,
+					intakesJson: JSON.stringify([
+						{ usage: 0.7, every: 1, start: "2026-03-01T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+					]),
+				}),
+			],
+			doses: Array.from({ length: 10 }, (_, day) =>
+				dose({ id: day + 1, doseId: `1-0-${Date.UTC(2026, 2, 1 + day)}` })
+			),
+			thresholdDays: 3,
+			stockCalculationMode: "manual",
+		});
+
+		expect(overview[0]).toMatchObject({ currentStock: 3 });
+	});
+
 	it("reports amount-based stock from the loose amount and each stock priority", () => {
 		const overview = buildSharedMedicationOverview({
 			medications: [

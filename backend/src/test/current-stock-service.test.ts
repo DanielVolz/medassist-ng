@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { doseTracking, medications } from "../db/schema.js";
-import { computeMedicationCurrentStock, computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import {
+	computeMedicationCurrentStock,
+	computeMedicationCurrentStockRaw,
+	groupDosesByMedication,
+} from "../services/current-stock.js";
 import { buildDoseId } from "../utils/dose-id.js";
 
 type MedicationRow = typeof medications.$inferSelect;
@@ -217,5 +221,20 @@ describe("computeMedicationCurrentStock", () => {
 		expect(computeMedicationCurrentStockRaw(options)).toBe(0.5);
 		expect(computeMedicationCurrentStock(options)).toBe(0);
 		expect(computeMedicationCurrentStockRaw({ ...options, asNeededStockEffectMilli: 9_000 })).toBe(0);
+	});
+});
+
+describe("groupDosesByMedication", () => {
+	it("groups rows by the medication in their dose ID and ignores unparseable IDs", () => {
+		const first = dose({ id: 1, doseId: "7-0-1773139200000" });
+		const second = dose({ id: 2, doseId: "7-1-1773139200000" });
+		const other = dose({ id: 3, doseId: "8-0-1773139200000" });
+		const invalid = dose({ id: 4, doseId: "as-needed:opaque-anchor" });
+
+		const grouped = groupDosesByMedication([first, other, invalid, second]);
+
+		expect(grouped.get(7)).toEqual([first, second]);
+		expect(grouped.get(8)).toEqual([other]);
+		expect(grouped.size).toBe(2);
 	});
 });

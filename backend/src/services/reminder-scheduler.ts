@@ -25,7 +25,7 @@ import {
 	normalizeMedicationSchedule,
 } from "../utils/scheduler-utils.js";
 import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "./as-needed-intakes-service.js";
-import { computeMedicationCurrentStockRaw } from "./current-stock.js";
+import { computeMedicationCurrentStock, groupDosesByMedication } from "./current-stock.js";
 import {
 	buildPrescriptionReminderPushNotification,
 	buildStockReminderPushNotification,
@@ -139,6 +139,7 @@ async function getMedicationsNeedingReminder(
 		.from(doseTracking)
 		.where(and(eq(doseTracking.userId, userId), eq(doseTracking.dismissed, false)));
 	const takenDoseRows = await filterScheduledDoseRows(db, userId, allTakenDoseRows);
+	const dosesByMedication = groupDosesByMedication(takenDoseRows);
 
 	const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
 		db,
@@ -165,9 +166,9 @@ async function getMedicationsNeedingReminder(
 			weekdays: i.weekdays,
 		}));
 
-		const currentPills = computeMedicationCurrentStockRaw({
+		const currentPills = computeMedicationCurrentStock({
 			medication: row,
-			doses: takenDoseRows,
+			doses: dosesByMedication.get(row.id) ?? [],
 			stockCalculationMode,
 			asNeededStockEffectMilli: asNeededStockEffectsMilli.get(row.id) ?? 0,
 			nowMs: now,

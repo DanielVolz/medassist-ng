@@ -132,9 +132,20 @@ describe("dose-tracking-service", () => {
 		).toEqual({ success: false, code: "OUT_OF_STOCK", message: "Medication is out of stock" });
 	});
 
-	it("does not treat a remaining fraction of a unit as out of stock", async () => {
+	it("treats a remaining fraction of a unit as out of stock like the planner and shared views", async () => {
 		const userId = await createUser("dose-service-fraction");
 		await insertScheduledTestMedication(testClient, { id: 5, userId, packCount: 0, looseTablets: 1 });
+		await insertUserSettings(userId, "manual");
+		await insertActiveAsNeededEffect(userId, 5, 500);
+
+		expect(
+			await markDoseTakenForUser({ userId, doseId: "5-0-1736064000000", source: "notification", markedBy: null })
+		).toEqual({ success: false, code: "OUT_OF_STOCK", message: "Medication is out of stock" });
+	});
+
+	it("allows a dose while at least one whole unit remains besides a fraction", async () => {
+		const userId = await createUser("dose-service-whole-unit");
+		await insertScheduledTestMedication(testClient, { id: 5, userId, packCount: 0, looseTablets: 2 });
 		await insertUserSettings(userId, "manual");
 		await insertActiveAsNeededEffect(userId, 5, 500);
 

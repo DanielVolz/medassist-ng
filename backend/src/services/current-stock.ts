@@ -23,6 +23,20 @@ type CurrentStockOptions = {
 	nowMs?: number;
 };
 
+/** Groups dose rows by the medication encoded in their dose ID; rows with an unparseable ID are ignored. */
+export function groupDosesByMedication(doses: DoseRow[]): Map<number, DoseRow[]> {
+	const dosesByMedication = new Map<number, DoseRow[]>();
+	for (const dose of doses) {
+		const parsedDose = parseDoseId(dose.doseId);
+		if (!parsedDose) continue;
+
+		const existing = dosesByMedication.get(parsedDose.medicationId) ?? [];
+		existing.push(dose);
+		dosesByMedication.set(parsedDose.medicationId, existing);
+	}
+	return dosesByMedication;
+}
+
 function getDoseTakenAtMs(dose: DoseRow): number {
 	const rawTakenAt = Number(dose.takenAt);
 	if (Number.isFinite(rawTakenAt)) {

@@ -10,7 +10,7 @@ import {
 	normalizeMedicationSchedule,
 	scopeIntakesToTakenBy,
 } from "../utils/scheduler-utils.js";
-import { computeMedicationStoredStock } from "./current-stock.js";
+import { computeMedicationStoredStock, groupDosesByMedication } from "./current-stock.js";
 
 type MedicationRow = typeof medications.$inferSelect;
 type DoseRow = typeof doseTracking.$inferSelect;
@@ -56,7 +56,8 @@ function computeCapacity(medication: MedicationRow): number {
 		return medication.totalPills ?? medication.looseTablets;
 	}
 
-	return medication.packCount * medication.blistersPerPack * medication.pillsPerBlister;
+	// Loose units are part of the current stock, so they belong to the capacity it is shown against.
+	return medication.packCount * medication.blistersPerPack * medication.pillsPerBlister + medication.looseTablets;
 }
 
 function computeDailyDoseRate(intakes: Intake[], medication: MedicationRow): number {
@@ -146,15 +147,7 @@ export function buildSharedMedicationOverview(options: {
 }): SharedMedicationOverviewItem[] {
 	const { medications: medicationRows, doses, thresholdDays, shareTakenBy, asNeededStockEffectsMilli } = options;
 
-	const dosesByMedication = new Map<number, DoseRow[]>();
-	for (const dose of doses) {
-		const parsedDose = parseDoseId(dose.doseId);
-		if (!parsedDose) continue;
-
-		const existing = dosesByMedication.get(parsedDose.medicationId) ?? [];
-		existing.push(dose);
-		dosesByMedication.set(parsedDose.medicationId, existing);
-	}
+	const dosesByMedication = groupDosesByMedication(doses);
 
 	const todayDateOnly = getTodayInTimezone();
 	const todayDate = parseDateOnly(todayDateOnly);

@@ -9,7 +9,7 @@ import {
 	getAsNeededAnchorDoseIds,
 	isAsNeededAnchorDoseId,
 } from "./as-needed-intakes-service.js";
-import { computeMedicationCurrentStockRaw } from "./current-stock.js";
+import { computeMedicationCurrentStock } from "./current-stock.js";
 
 export type DoseTrackingSource = "manual" | "automatic" | "notification";
 
@@ -110,9 +110,9 @@ export async function isDoseOutOfStock(options: { userId: number; doseId: string
 	const asNeededStockEffectMilli = await getActiveAsNeededStockEffectMilli(db, options.userId, medication.id);
 	const stockBeforeDoseMs = Math.max(0, scheduledOccurrenceMs - 1);
 
-	// Unfloored, so a remaining fraction of a unit does not count as empty.
+	// Floored like the planner and shared views, so a remaining fraction of a unit counts as empty everywhere.
 	return (
-		computeMedicationCurrentStockRaw({
+		computeMedicationCurrentStock({
 			medication,
 			doses,
 			stockCalculationMode,

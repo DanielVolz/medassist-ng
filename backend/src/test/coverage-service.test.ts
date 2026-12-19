@@ -127,6 +127,16 @@ describe("buildSharedMedicationOverview", () => {
 		]);
 	});
 
+	it("includes loose units in the capacity that current stock is shown against", () => {
+		const overview = buildSharedMedicationOverview({
+			medications: [medication({ packCount: 1, blistersPerPack: 1, pillsPerBlister: 10, looseTablets: 10 })],
+			doses: [],
+			thresholdDays: 3,
+		});
+
+		expect(overview[0]).toMatchObject({ capacity: 20, currentStock: 20 });
+	});
+
 	it("uses only the supplied aggregate effect for shared stock without exposing an event or anchor", () => {
 		const overview = buildSharedMedicationOverview({
 			medications: [medication({ packCount: 0, looseTablets: 2 })],

@@ -330,10 +330,10 @@ describe("Integration Tests", () => {
 				},
 			});
 
-			// Doses should be migrated to Saturday dates
-			const sat18 = new Date(2025, 9, 18).getTime(); // Oct 18
-			const sat25 = new Date(2025, 9, 25).getTime(); // Oct 25
-			const nov1 = new Date(2025, 10, 1).getTime(); // Nov 1
+			// Doses should be migrated to Saturday dates, using time-zone independent day keys
+			const sat18 = Date.UTC(2025, 9, 18); // Oct 18
+			const sat25 = Date.UTC(2025, 9, 25); // Oct 25
+			const nov1 = Date.UTC(2025, 10, 1); // Nov 1
 
 			const after = await testClient.execute({
 				sql: `SELECT dose_id FROM dose_tracking WHERE dose_id LIKE ? ORDER BY dose_id`,
@@ -377,7 +377,7 @@ describe("Integration Tests", () => {
 			});
 
 			// Dose should be migrated with person suffix preserved
-			const sat18 = new Date(2025, 9, 18).getTime();
+			const sat18 = Date.UTC(2025, 9, 18);
 			const after = await testClient.execute({
 				sql: `SELECT dose_id FROM dose_tracking WHERE dose_id LIKE ?`,
 				args: [`${medId}-%`],

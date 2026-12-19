@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import {
+	canonicalizeDoseDayKey,
 	getAsNeededQuantityProfile,
 	normalizeAppLanguage,
 	normalizeAsNeededQuantityMilli,
@@ -563,8 +564,9 @@ export async function importValidatedData(
 				if (!newMedId) continue;
 
 				const scheduledFor = new Date(dose.scheduledTime);
-				const timestampMs = scheduledFor.getTime();
-				const doseId = buildDoseId(newMedId, dose.scheduleIndex, timestampMs, dose.takenByPerson);
+				// Exports carry the stored day key as an instant; legacy exports carry local midnight.
+				const dayKeyMs = canonicalizeDoseDayKey(scheduledFor.getTime());
+				const doseId = buildDoseId(newMedId, dose.scheduleIndex, dayKeyMs, dose.takenByPerson);
 
 				const [insertedDose] = await tx
 					.insert(doseTracking)

@@ -4,7 +4,15 @@
 /* biome-ignore-all lint/style/noNestedTernary: rendering branches are intentionally explicit in schedule UI */
 /* biome-ignore-all lint/correctness/useExhaustiveDependencies: modal and helper callbacks are stable at runtime */
 
-import { APP_LANGUAGES, type AppLanguage, LEGACY_APP_LANGUAGES, normalizeAppLanguage } from "@medassist/shared";
+import {
+	APP_LANGUAGES,
+	type AppLanguage,
+	canonicalizeDoseId,
+	doseDayKeyToLocalDayStartMs,
+	getDoseDayKeyMs,
+	LEGACY_APP_LANGUAGES,
+	normalizeAppLanguage,
+} from "@medassist/shared";
 import { NotebookPen, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,6 +37,7 @@ import {
 } from "../types";
 import { AppButton } from "../ui/primitives/AppButton";
 import { AppTooltip, AppTooltipTrigger } from "../ui/primitives/AppTooltip";
+import { canonicalizeStoredDoseIds, toStoredDoseId } from "../utils/dose-id-aliases";
 import { formatDisplayDate, getSystemLocale } from "../utils/formatters";
 import { getIntakeDailyRate, getMedicationIntakes, iterateIntakeOccurrences } from "../utils/intake-schedule";
 import { convertLiquidUsageToMl, type UnitLabelVariant } from "../utils/intake-units";
@@ -238,14 +247,15 @@ export function SharedSchedule() {
 				return;
 			}
 
+			const storedDoseId = toStoredDoseId(doseId);
 			setSharedJournalOpen(true);
-			setSharedJournalDoseId(doseId);
+			setSharedJournalDoseId(storedDoseId);
 			setSharedJournalEntry(null);
 			setSharedJournalLoading(true);
 			setSharedJournalError(null);
 
 			try {
-				const response = await fetch(`/api/share/${token}/journal/event/${encodeURIComponent(doseId)}`);
+				const response = await fetch(`/api/share/${token}/journal/event/${encodeURIComponent(storedDoseId)}`);
 				if (!response.ok) {
 					setSharedJournalEntry(null);
 					setSharedJournalError(await readSharedJournalError(response, t("journal.errors.loadFailed")));
@@ -257,9 +267,9 @@ export function SharedSchedule() {
 				setSharedJournalDoseIdsWithNotes((current) => {
 					const next = new Set(current);
 					if (payload.entry.note?.trim() || payload.entry.mood) {
-						next.add(payload.entry.doseId);
+						next.add(canonicalizeDoseId(payload.entry.doseId));
 					} else {
-						next.delete(payload.entry.doseId);
+						next.delete(canonicalizeDoseId(payload.entry.doseId));
 					}
 					return next;
 				});
@@ -305,9 +315,9 @@ export function SharedSchedule() {
 				setSharedJournalDoseIdsWithNotes((current) => {
 					const next = new Set(current);
 					if (payload.entry.note?.trim() || payload.entry.mood) {
-						next.add(payload.entry.doseId);
+						next.add(canonicalizeDoseId(payload.entry.doseId));
 					} else {
-						next.delete(payload.entry.doseId);
+						next.delete(canonicalizeDoseId(payload.entry.doseId));
 					}
 					return next;
 				});
@@ -338,29 +348,32 @@ export function SharedSchedule() {
 				const mainAppTaken = new Set<string>();
 				const dismissed = new Set<string>();
 				const journalDoseIds = new Set<string>();
-				for (const d of dosePayload.doses as Array<{
+				const rows = dosePayload.doses as Array<{
 					doseId: string;
 					dismissed?: boolean;
 					skipped?: boolean;
 					markedBy?: string | null;
 					takenSource?: string;
 					hasJournalNote?: boolean;
-				}>) {
+				}>;
+				const canonicalDoseIds = canonicalizeStoredDoseIds(rows.map((d) => d.doseId));
+				rows.forEach((d, index) => {
+					const doseId = canonicalDoseIds[index];
 					if (d.skipped === true || d.dismissed === true) {
-						dismissed.add(d.doseId);
+						dismissed.add(doseId);
 					} else {
-						taken.add(d.doseId);
+						taken.add(doseId);
 						if (d.takenSource === "automatic") {
-							automatic.add(d.doseId);
+							automatic.add(doseId);
 						}
-						if (Object.hasOwn(d, "markedBy") && d.markedBy !== getExpectedSharedDoseMarker(d.doseId, data?.takenBy)) {
-							mainAppTaken.add(d.doseId);
+						if (Object.hasOwn(d, "markedBy") && d.markedBy !== getExpectedSharedDoseMarker(doseId, data?.takenBy)) {
+							mainAppTaken.add(doseId);
 						}
 					}
 					if (d.hasJournalNote === true) {
-						journalDoseIds.add(d.doseId);
+						journalDoseIds.add(doseId);
 					}
-				}
+				});
 				setTakenDoses(taken);
 				setAutomaticTakenDoses(automatic);
 				setMainAppTakenDoses(mainAppTaken);
@@ -575,7 +588,7 @@ export function SharedSchedule() {
 
 		// Send to server
 		try {
-			await fetch(`/api/share/${token}/doses/${encodeURIComponent(doseId)}`, {
+			await fetch(`/api/share/${token}/doses/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 				method: "DELETE",
 			});
 		} catch {
@@ -614,7 +627,7 @@ export function SharedSchedule() {
 		});
 
 		try {
-			await fetch(`/api/share/${token}/doses/skip/${encodeURIComponent(doseId)}`, {
+			await fetch(`/api/share/${token}/doses/skip/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 				method: "DELETE",
 			});
 		} catch {
@@ -904,9 +917,9 @@ export function SharedSchedule() {
 					// Use date-only timestamp for stable ID (immune to time changes)
 					// This ensures changing intake times doesn't invalidate past dose tracking
 					// Must match buildSchedulePreview in schedule.ts exactly
-					const dateOnlyMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+					const dayKeyMs = getDoseDayKeyMs(d);
 					// Dose ID includes person suffix if there's a per-intake takenBy
-					const baseDoseId = `${med.id}-${intakeIdx}-${dateOnlyMs}`;
+					const baseDoseId = `${med.id}-${intakeIdx}-${dayKeyMs}`;
 					const doseId = intake.takenBy ? `${baseDoseId}-${intake.takenBy}` : baseDoseId;
 					doses.push({
 						id: doseId,
@@ -1063,7 +1076,7 @@ export function SharedSchedule() {
 						if (parts.length >= 3) {
 							const medId = parseInt(parts[0], 10);
 							const bIdx = parseInt(parts[1], 10);
-							const timestamp = parseInt(parts[2], 10);
+							const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 							if (medId === med.id && bIdx === blisterIdx && timestamp > earlyCutoff) {
 								earlyTakenConsumed += usageForStock;
 							}
@@ -1079,7 +1092,7 @@ export function SharedSchedule() {
 					if (parts.length >= 3) {
 						const medId = parseInt(parts[0], 10);
 						const blisterIdx = parseInt(parts[1], 10);
-						const doseTimestamp = parseInt(parts[2], 10);
+						const doseTimestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 						if (medId === med.id && intakes[blisterIdx]) {
 							const blisterStartDate = new Date(intakes[blisterIdx].start);
 							const blisterStartDateOnly = new Date(

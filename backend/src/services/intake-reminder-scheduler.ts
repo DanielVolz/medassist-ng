@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { canonicalizeDoseId, getDoseDayKeyMs } from "@medassist/shared";
 import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
@@ -72,9 +73,7 @@ function saveIntakeReminderState(state: IntakeReminderState): void {
 }
 
 function buildDoseIdForIntake(intake: UpcomingIntake & { medicationId: number; blisterIndex: number }): string {
-	const intakeDate = intake.intakeTime;
-	const dateOnlyMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
-	return buildDoseId(intake.medicationId, intake.blisterIndex, dateOnlyMs, intake.takenBy);
+	return buildDoseId(intake.medicationId, intake.blisterIndex, getDoseDayKeyMs(intake.intakeTime), intake.takenBy);
 }
 
 function getIntakeReminderStateKey(
@@ -172,7 +171,7 @@ async function autoMarkDueIntakesAsTaken(
 			)
 		);
 	const scheduledToday = await filterScheduledDoseRows(db, settings.userId, existingToday);
-	const existingDoseIds = new Set(scheduledToday.map((d) => d.doseId));
+	const existingDoseIds = new Set(scheduledToday.map((d) => canonicalizeDoseId(d.doseId)));
 	const reservedAnchorDoseIds = await getAsNeededAnchorDoseIds(db, settings.userId);
 	const trackedDoseRows = await db
 		.select()
@@ -763,26 +762,18 @@ export async function checkAndSendIntakeRemindersForUser(
 			);
 		const takenToday = await filterScheduledDoseRows(db, settings.userId, takenTodayRows);
 
-		const takenDoseIds = new Set(takenToday.map((d) => d.doseId));
+		const takenDoseIds = new Set(takenToday.map((d) => canonicalizeDoseId(d.doseId)));
 
 		// Filter out reminders for doses that were already taken
 		remindersToSend = remindersToSend.filter((intake) => {
-			// Convert to date-only timestamp (midnight) to match frontend dose ID format
-			const intakeDate = intake.intakeTime;
-			const dateOnlyMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
-
-			// Check both with and without person suffix
-			if (intake.takenBy) {
-				// For person-specific intake, check if that person has taken it
-				const doseId = `${intake.medicationId}-${intake.blisterIndex}-${dateOnlyMs}-${intake.takenBy}`;
-				const isTaken = takenDoseIds.has(doseId);
-				return !isTaken;
-			} else {
-				// For non-person-specific intakes
-				const doseId = `${intake.medicationId}-${intake.blisterIndex}-${dateOnlyMs}`;
-				const isTaken = takenDoseIds.has(doseId);
-				return !isTaken;
-			}
+			if (intake.medicationId === undefined || intake.blisterIndex === undefined) return true;
+			// Stored IDs were canonicalized above, so build the same canonical ID the clients use.
+			const doseId = buildDoseIdForIntake({
+				...intake,
+				medicationId: intake.medicationId,
+				blisterIndex: intake.blisterIndex,
+			});
+			return !takenDoseIds.has(doseId);
 		});
 
 		const filteredOutCount = beforeFilterCount - remindersToSend.length;

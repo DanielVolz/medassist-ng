@@ -1,4 +1,5 @@
 import { existsSync, unlinkSync } from "node:fs";
+import { getDoseDayKeyMs } from "@medassist/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,8 +183,7 @@ async function createMedication(
 }
 
 function dateOnlyMs(localDate: string): number {
-	const date = parseLocalDateTime(`${localDate}T00:00:00`);
-	return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+	return getDoseDayKeyMs(parseLocalDateTime(`${localDate}T00:00:00`));
 }
 
 function doseId(medicationId: number, intakeIndex: number, localDate: string, person?: string): string {

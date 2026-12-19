@@ -147,7 +147,7 @@ describe("checkAndSendIntakeRemindersForUser", () => {
 		expect(insertedRows).toHaveLength(1);
 		expect(insertedRows[0]).toMatchObject({
 			userId: 11,
-			doseId: `7-0-${new Date(2026, 0, 5).getTime()}`,
+			doseId: `7-0-${Date.UTC(2026, 0, 5)}`,
 			markedBy: null,
 			takenSource: "automatic",
 			dismissed: false,

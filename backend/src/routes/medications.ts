@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { canonicalizeDoseDayKey, doseDayKeyToLocalDayStartMs, getDoseDayKeyMs } from "@medassist/shared";
 import { and, eq, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -40,7 +41,6 @@ import {
 } from "../utils/package-profiles.js";
 import {
 	forEachScheduledOccurrenceInRange,
-	getDateOnlyTimestamp,
 	getScheduleMatchWindowMs,
 	type Intake,
 	normalizeIntake,
@@ -1004,17 +1004,17 @@ export async function medicationRoutes(app: FastifyInstance) {
 						continue; // No schedule change that affects dose IDs
 					}
 
-					// Build set of new valid dateOnlyMs values for this intake
+					// Build set of new valid day keys for this intake
 					const newDates = new Set<number>();
 					forEachScheduledOccurrenceInRange(newIntake, newStart.getTime(), migrationEnd.getTime(), (occurrenceMs) => {
-						newDates.add(getDateOnlyTimestamp(new Date(occurrenceMs)));
+						newDates.add(getDoseDayKeyMs(new Date(occurrenceMs)));
 					});
 
-					// Build set of old dateOnlyMs values with mapping to nearest new date
+					// Build map of old day keys to the nearest new day key
 					const oldToNewMap = new Map<number, number>();
 					const scheduleMatchWindowMs = getScheduleMatchWindowMs(newIntake);
 					forEachScheduledOccurrenceInRange(oldIntake, oldStart.getTime(), migrationEnd.getTime(), (occurrenceMs) => {
-						const oldDateMs = getDateOnlyTimestamp(new Date(occurrenceMs));
+						const oldDateMs = getDoseDayKeyMs(new Date(occurrenceMs));
 						let bestMatch: number | null = null;
 						let bestDistance = Infinity;
 						for (const newDateMs of newDates) {
@@ -1038,7 +1038,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 						for (const dose of dosesToMigrate) {
 							const parts = dose.doseId.split("-");
 							if (parts.length >= 3) {
-								const oldTimestamp = parseInt(parts[2], 10);
+								const oldTimestamp = canonicalizeDoseDayKey(parseInt(parts[2], 10));
 								const newTimestamp = oldToNewMap.get(oldTimestamp);
 								if (newTimestamp !== undefined) {
 									// Replace the timestamp in the dose ID, keeping any person suffix
@@ -1053,7 +1053,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 				// Also clean up dose tracking entries before the earliest new start date
 				const earliestStartDate = intakes.reduce((min, b) => {
 					const d = parseLocalDateTime(b.start);
-					// Use date-only (midnight) to match dose ID format
+					// Use local midnight to compare with the day each dose ID refers to
 					const dateOnly = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 					return dateOnly < min ? dateOnly : min;
 				}, Infinity);
@@ -1068,7 +1068,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 					const dosesToDelete = updatedDoses.filter((dose) => {
 						const parts = dose.doseId.split("-");
 						if (parts.length >= 3) {
-							const timestamp = parseInt(parts[2], 10);
+							const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 							return !Number.isNaN(timestamp) && timestamp < earliestStartDate;
 						}
 						return false;

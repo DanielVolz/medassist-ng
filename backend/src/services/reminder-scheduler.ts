@@ -1,5 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { doseDayKeyToLocalDayStartMs } from "@medassist/shared";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
@@ -246,7 +247,7 @@ async function getMedicationsNeedingReminder(
 					const parts = doseId.split("-");
 					if (parts.length < 3) continue;
 					const bIdx = parseInt(parts[1], 10);
-					const timestamp = parseInt(parts[2], 10);
+					const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 					if (!Number.isNaN(bIdx) && !Number.isNaN(timestamp) && bIdx === blisterIdx && timestamp > earlyCutoff) {
 						earlyTakenConsumed += blister.usage;
 					}
@@ -269,7 +270,7 @@ async function getMedicationsNeedingReminder(
 					if (parts.length < 3) continue;
 
 					const parsedBlisterIdx = parseInt(parts[1], 10);
-					const doseTimestamp = parseInt(parts[2], 10);
+					const doseTimestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 					if (Number.isNaN(parsedBlisterIdx) || Number.isNaN(doseTimestamp) || parsedBlisterIdx !== blisterIdx) {
 						continue;
 					}

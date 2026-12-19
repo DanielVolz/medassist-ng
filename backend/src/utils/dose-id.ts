@@ -1,9 +1,14 @@
+import { doseDayKeyToLocalDayStartMs } from "@medassist/shared";
+
 const doseIdPattern = /^(\d+)-(\d+)-(\d+)(?:-(.+))?$/;
 
 export type ParsedDoseId = {
 	medicationId: number;
 	intakeIndex: number;
+	/** Local midnight of the dose's calendar date. Resolves both canonical and legacy day keys. */
 	timestampMs: number;
+	/** Day key exactly as stored in the dose ID. */
+	dayKeyMs: number;
 	personSuffix: string | null;
 };
 
@@ -17,17 +22,18 @@ export function parseDoseId(doseId: string): ParsedDoseId | null {
 
 	const medicationId = Number.parseInt(match[1], 10);
 	const intakeIndex = Number.parseInt(match[2], 10);
-	const timestampMs = Number.parseInt(match[3], 10);
+	const dayKeyMs = Number.parseInt(match[3], 10);
 	const personSuffix = match[4] ? match[4].trim() : null;
 
-	if (Number.isNaN(medicationId) || Number.isNaN(intakeIndex) || Number.isNaN(timestampMs) || intakeIndex < 0) {
+	if (Number.isNaN(medicationId) || Number.isNaN(intakeIndex) || Number.isNaN(dayKeyMs) || intakeIndex < 0) {
 		return null;
 	}
 
 	return {
 		medicationId,
 		intakeIndex,
-		timestampMs,
+		timestampMs: doseDayKeyToLocalDayStartMs(dayKeyMs),
+		dayKeyMs,
 		personSuffix,
 	};
 }
@@ -35,9 +41,9 @@ export function parseDoseId(doseId: string): ParsedDoseId | null {
 export function buildDoseId(
 	medicationId: number,
 	intakeIndex: number,
-	timestampMs: number,
+	dayKeyMs: number,
 	personSuffix?: string | null
 ): string {
-	const base = `${medicationId}-${intakeIndex}-${timestampMs}`;
+	const base = `${medicationId}-${intakeIndex}-${dayKeyMs}`;
 	return personSuffix ? `${base}-${personSuffix}` : base;
 }

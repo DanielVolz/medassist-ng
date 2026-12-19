@@ -22,10 +22,31 @@ describe("shared backend utility regressions", () => {
 		expect(parseDoseId(doseId)).toEqual({
 			medicationId: 42,
 			intakeIndex: 1,
-			timestampMs: 1_767_225_600_000,
+			timestampMs: new Date(2026, 0, 1).getTime(),
+			dayKeyMs: 1_767_225_600_000,
 			personSuffix: "Daniel-Volz",
 		});
 	});
+
+	it.each(["Europe/Berlin", "America/New_York", "Pacific/Auckland"])(
+		"resolves canonical and legacy day keys to the same local day in %s",
+		(timezone) => {
+			const originalTimezone = process.env.TZ;
+			process.env.TZ = timezone;
+			try {
+				const localMidnight = new Date(2026, 11, 19).getTime();
+				const canonical = parseDoseId(`7-0-${Date.UTC(2026, 11, 19)}`);
+				const legacy = parseDoseId(`7-0-${localMidnight}`);
+
+				expect(canonical?.timestampMs).toBe(localMidnight);
+				expect(legacy?.timestampMs).toBe(localMidnight);
+				expect(canonical?.dayKeyMs).toBe(Date.UTC(2026, 11, 19));
+			} finally {
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			}
+		}
+	);
 
 	it("rejects malformed dose IDs before stock or export logic consumes them", () => {
 		expect(parseDoseId("")).toBeNull();

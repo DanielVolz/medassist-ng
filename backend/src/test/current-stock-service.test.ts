@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { doseTracking, medications } from "../db/schema.js";
 import {
+	computeMedicationConsumed,
 	computeMedicationCurrentStock,
 	computeMedicationCurrentStockRaw,
 	groupDosesByMedication,
@@ -221,6 +222,115 @@ describe("computeMedicationCurrentStock", () => {
 		expect(computeMedicationCurrentStockRaw(options)).toBe(0.5);
 		expect(computeMedicationCurrentStock(options)).toBe(0);
 		expect(computeMedicationCurrentStockRaw({ ...options, asNeededStockEffectMilli: 9_000 })).toBe(0);
+	});
+});
+
+describe("consumption cutoff on the stock correction day", () => {
+	const originalTimezone = process.env.TZ;
+	let march10: number;
+	let correctionAt: Date;
+	let readings: number[];
+
+	beforeEach(() => {
+		process.env.TZ = "UTC";
+		march10 = new Date(2026, 2, 10).getTime();
+		correctionAt = new Date(2026, 2, 10, 7, 0, 0);
+		readings = [new Date(2026, 2, 10, 7, 30, 0).getTime(), new Date(2026, 2, 10, 9, 0, 0).getTime()];
+	});
+
+	afterEach(() => {
+		if (originalTimezone === undefined) {
+			delete process.env.TZ;
+		} else {
+			process.env.TZ = originalTimezone;
+		}
+	});
+
+	function takenAt(hour: number, minute = 0): Date {
+		return new Date(2026, 2, 10, hour, minute, 0);
+	}
+
+	// The 08:00 dose is taken at 06:00. A refill at 07:00 on top of 10 units leaves 9 + 10 units; the refill stores
+	// the consumption that stays counted so that the dose is not subtracted a second time.
+	function refilledMedication(storedStock: number) {
+		return medication({ packCount: 0, looseTablets: storedStock, lastStockCorrectionAt: correctionAt });
+	}
+
+	it("keeps a dose taken before its 08:00 occurrence counted from the correction instant in automatic mode", () => {
+		const earlyDose = dose({ doseId: buildDoseId(7, 0, march10), takenAt: takenAt(6) });
+		const options = {
+			medication: refilledMedication(20),
+			doses: [earlyDose],
+			stockCalculationMode: "automatic" as const,
+		};
+
+		expect(computeMedicationConsumed({ ...options, nowMs: correctionAt.getTime() })).toBe(1);
+		for (const nowMs of readings) {
+			expect(computeMedicationCurrentStockRaw({ ...options, nowMs })).toBe(19);
+		}
+	});
+
+	it("still deducts an untaken dose at its occurrence after the correction instant", () => {
+		const options = {
+			medication: refilledMedication(20),
+			doses: [],
+			stockCalculationMode: "automatic" as const,
+		};
+
+		expect(computeMedicationConsumed({ ...options, nowMs: correctionAt.getTime() })).toBe(0);
+		expect(computeMedicationCurrentStockRaw({ ...options, nowMs: readings[0] })).toBe(20);
+		expect(computeMedicationCurrentStockRaw({ ...options, nowMs: readings[1] })).toBe(19);
+	});
+
+	it("does not count a dose whose occurrence precedes the correction instant", () => {
+		const options = {
+			medication: refilledMedication(19),
+			doses: [dose({ doseId: buildDoseId(7, 0, march10), takenAt: takenAt(6) })],
+			stockCalculationMode: "automatic" as const,
+		};
+		const afterOccurrence = new Date(2026, 2, 10, 9, 0, 0);
+		const lateCorrection = { ...options.medication, lastStockCorrectionAt: afterOccurrence };
+
+		// The 08:00 occurrence is already counted in the stock a 09:00 correction starts from.
+		expect(
+			computeMedicationConsumed({ ...options, medication: lateCorrection, nowMs: afterOccurrence.getTime() })
+		).toBe(0);
+		expect(
+			computeMedicationCurrentStockRaw({
+				...options,
+				medication: lateCorrection,
+				nowMs: new Date(2026, 2, 10, 10, 0, 0).getTime(),
+			})
+		).toBe(19);
+	});
+
+	it("keeps manual mode unchanged: only doses recorded after the correction instant count", () => {
+		const options = {
+			medication: refilledMedication(19),
+			doses: [dose({ doseId: buildDoseId(7, 0, march10), takenAt: takenAt(6) })],
+			stockCalculationMode: "manual" as const,
+		};
+
+		for (const nowMs of readings) {
+			expect(computeMedicationCurrentStockRaw({ ...options, nowMs })).toBe(19);
+		}
+		const laterDose = dose({ doseId: buildDoseId(7, 0, march10), takenAt: takenAt(7, 30) });
+		expect(computeMedicationCurrentStockRaw({ ...options, doses: [laterDose], nowMs: readings[1] })).toBe(18);
+	});
+
+	it("keeps an explicit correction after an early dose stable when the occurrence passes", () => {
+		// A correction to 10 units at 07:00 that was counted after the 06:00 dose has no retained consumption
+		// compensation. The early dose is deducted from the corrected value immediately and its 08:00 occurrence does
+		// not deduct it a second time, so the reading does not change at 08:00.
+		const options = {
+			medication: refilledMedication(10),
+			doses: [dose({ doseId: buildDoseId(7, 0, march10), takenAt: takenAt(6) })],
+			stockCalculationMode: "automatic" as const,
+		};
+
+		for (const nowMs of readings) {
+			expect(computeMedicationCurrentStockRaw({ ...options, nowMs })).toBe(9);
+		}
 	});
 });
 

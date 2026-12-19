@@ -1050,7 +1050,7 @@
     "title": "Nachfüllen",
     "errors": {
       "failed": "Das Nachfüllen konnte nicht gespeichert werden. Bitte versuche es erneut.",
-      "unknown": "Die Verbindung wurde unterbrochen, daher ist unklar, ob die Nachfüllung gespeichert wurde. Prüfe den aktualisierten Bestand und den Nachfüll-Verlauf, bevor du es erneut versuchst, damit sie nicht doppelt erfasst wird.",
+      "unknown": "Die Verbindung wurde unterbrochen, daher ist unklar, ob die Nachfüllung gespeichert wurde. Prüfe den aktualisierten Bestand (und den Nachfüll-Verlauf, nachdem du dieses Medikament erneut geöffnet hast), bevor du es erneut versuchst, damit sie nicht doppelt erfasst wird.",
       "conflict": "Das Medikament wurde geändert oder es sind keine Rezept-Nachfüllungen mehr übrig. Lade neu und versuche es erneut."
     },
     "packs": "Packungen hinzufügen",

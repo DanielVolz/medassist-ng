@@ -139,6 +139,7 @@ export interface AppContextValue {
 	setShowRefillModal: React.Dispatch<React.SetStateAction<boolean>>;
 	refillPacks: number;
 	setRefillPacks: React.Dispatch<React.SetStateAction<number>>;
+	capRefillPacks: (value: number) => void;
 	refillLoose: number;
 	setRefillLoose: React.Dispatch<React.SetStateAction<number>>;
 	usePrescriptionRefill: boolean;
@@ -159,7 +160,11 @@ export interface AppContextValue {
 	editStockSaving: boolean;
 	editStockMedication: Medication | null;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (medId: number, loadMeds: () => void, usePrescription?: boolean) => Promise<void>;
+	submitRefill: (
+		medId: number,
+		loadMeds: (options?: { silent?: boolean }) => void,
+		usePrescription?: boolean
+	) => Promise<void>;
 	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
@@ -524,6 +529,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 			setShowRefillModal: refill.setShowRefillModal,
 			refillPacks: refill.refillPacks,
 			setRefillPacks: refill.setRefillPacks,
+			capRefillPacks: refill.capRefillPacks,
 			refillLoose: refill.refillLoose,
 			setRefillLoose: refill.setRefillLoose,
 			usePrescriptionRefill: refill.usePrescriptionRefill,

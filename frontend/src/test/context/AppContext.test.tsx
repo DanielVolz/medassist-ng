@@ -282,6 +282,7 @@ describe("useAppContext", () => {
 			setShowRefillModal: vi.fn(),
 			refillPacks: 1,
 			setRefillPacks: vi.fn(),
+			capRefillPacks: vi.fn(),
 			refillLoose: 0,
 			setRefillLoose: vi.fn(),
 			usePrescriptionRefill: false,

@@ -266,6 +266,7 @@ function AppContent() {
 		setShowRefillModal,
 		refillPacks,
 		setRefillPacks,
+		capRefillPacks,
 		refillLoose,
 		setRefillLoose,
 		usePrescriptionRefill,
@@ -805,6 +806,7 @@ function AppContent() {
 						onOpenUserFilter={openUserFilter}
 						refillPacks={refillPacks}
 						onRefillPacksChange={setRefillPacks}
+						onRefillPacksCap={capRefillPacks}
 						refillLoose={refillLoose}
 						onRefillLooseChange={setRefillLoose}
 						usePrescriptionRefill={usePrescriptionRefill}

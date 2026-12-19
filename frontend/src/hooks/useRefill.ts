@@ -14,12 +14,19 @@ import {
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
 
+// A gateway status from the /api proxy says nothing about whether the backend committed the refill before
+// the response was lost or timed out.
+const UNKNOWN_OUTCOME_STATUSES = new Set([502, 503, 504]);
+
+type ReloadMedications = (options?: { silent?: boolean }) => void;
+
 export interface UseRefillReturn {
 	// Refill state
 	showRefillModal: boolean;
 	setShowRefillModal: React.Dispatch<React.SetStateAction<boolean>>;
 	refillPacks: number;
 	setRefillPacks: React.Dispatch<React.SetStateAction<number>>;
+	capRefillPacks: (value: number) => void;
 	refillLoose: number;
 	setRefillLoose: React.Dispatch<React.SetStateAction<number>>;
 	usePrescriptionRefill: boolean;
@@ -45,7 +52,7 @@ export interface UseRefillReturn {
 	// Actions
 	clearRefillState: () => void;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (medId: number, loadMeds: () => void, usePrescription?: boolean) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: ReloadMedications, usePrescription?: boolean) => Promise<void>;
 	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
@@ -93,6 +100,11 @@ export function useRefill(): UseRefillReturn {
 		setRefillError(null);
 		setRefillLooseValue(value);
 	}, []);
+	// Automatic limiting to the remaining prescription refills is not a user edit, so it must keep a
+	// reported failure (for example an unknown outcome) visible.
+	const capRefillPacks: UseRefillReturn["capRefillPacks"] = useCallback((value) => {
+		setRefillPacksValue(value);
+	}, []);
 	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback((value) => {
 		setRefillError(null);
 		setUsePrescriptionRefillValue(value);
@@ -122,13 +134,12 @@ export function useRefill(): UseRefillReturn {
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
 
-	// Load refill history for a medication. A failed load shows an empty history unless the caller keeps the
-	// history it already shows (a refresh of the same medication while the connection may be down).
-	const requestRefillHistory = useCallback(
-		async (medId: number, keepHistoryOnFailure: boolean) => {
+	// Load refill history for a medication
+	const loadRefillHistory = useCallback(
+		async (medId: number) => {
 			historyRequestRef.current += 1;
 			const request = historyRequestRef.current;
-			let history: RefillEntry[] | null = null;
+			let history: RefillEntry[] = [];
 			try {
 				const res = await authFetch(`/api/medications/${medId}/refills`);
 				if (res.ok) {
@@ -136,15 +147,13 @@ export function useRefill(): UseRefillReturn {
 					history = Array.isArray(data) ? data : data.refills || [];
 				}
 			} catch {
-				// Handled below like any other failed load.
+				// A failed load shows an empty history.
 			}
 			if (historyRequestRef.current !== request) return;
-			if (history === null && keepHistoryOnFailure) return;
-			setRefillHistory(history ?? []);
+			setRefillHistory(history);
 		},
 		[authFetch]
 	);
-	const loadRefillHistory = useCallback((medId: number) => requestRefillHistory(medId, false), [requestRefillHistory]);
 
 	const dismissRefillModal = useCallback(() => {
 		refillGenerationRef.current += 1;
@@ -162,14 +171,14 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a refill
 	const submitRefill = useCallback(
-		async (medId: number, loadMeds: () => void, usePrescription: boolean = false) => {
+		async (medId: number, loadMeds: ReloadMedications, usePrescription: boolean = false) => {
 			if (refillPacks < 1 && refillLoose < 1) return;
 			refillGenerationRef.current += 1;
 			const generation = refillGenerationRef.current;
 			const isObsolete = () => refillGenerationRef.current !== generation;
 			setRefillSaving(true);
 			setRefillError(null);
-			let res: Response;
+			let res: Response | null = null;
 			try {
 				res = await authFetch(`/api/medications/${medId}/refill`, {
 					method: "POST",
@@ -182,14 +191,17 @@ export function useRefill(): UseRefillReturn {
 					}),
 				});
 			} catch {
-				if (isObsolete()) return;
+				// Handled below: a lost response leaves the outcome unknown.
+			}
+			if (res === null || UNKNOWN_OUTCOME_STATUSES.has(res.status)) {
 				// The request may have reached the server before the response was lost, and the endpoint has no
-				// idempotency key, so retrying blindly could record the refill twice. Report the uncertainty and
-				// refresh what the user needs to check; the dialog stays open and nothing is retried.
+				// idempotency key, so retrying blindly could record the refill twice. Silently reload the
+				// medications so the stock is current (a failed reload keeps the last known list) and report the
+				// uncertainty if this dialog session is still current. Nothing is retried.
+				loadMeds({ silent: true });
+				if (isObsolete()) return;
 				setRefillError(t("refill.errors.unknown"));
 				setRefillSaving(false);
-				loadMeds();
-				await requestRefillHistory(medId, true);
 				return;
 			}
 			if (isObsolete()) {
@@ -215,7 +227,7 @@ export function useRefill(): UseRefillReturn {
 			// Reload refill history
 			await loadRefillHistory(medId);
 		},
-		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, requestRefillHistory, t]
+		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, t]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
@@ -412,6 +424,7 @@ export function useRefill(): UseRefillReturn {
 		setShowRefillModal,
 		refillPacks,
 		setRefillPacks,
+		capRefillPacks,
 		refillLoose,
 		setRefillLoose,
 		usePrescriptionRefill,

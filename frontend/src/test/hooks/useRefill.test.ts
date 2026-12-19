@@ -295,40 +295,50 @@ describe("useRefill", () => {
 		expect(mockLoadMeds).not.toHaveBeenCalled();
 	});
 
-	describe("unknown refill outcome after a network failure", () => {
+	describe("unknown refill outcome", () => {
 		const entry = { id: 7, packsAdded: 1, loosePillsAdded: 0, quantityAdded: 10, createdAt: "2024-03-15" };
 
-		it("reports an unknown outcome inline, refreshes meds and history, and keeps the dialog open", async () => {
-			(global.fetch as ReturnType<typeof vi.fn>)
-				.mockRejectedValueOnce(new Error("offline"))
-				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([entry]) });
+		async function submitWithOutcome(settle: () => void) {
+			settle();
 			const loadMeds = vi.fn();
-			const { result } = renderHook(() => useRefill());
+			const hook = renderHook(() => useRefill());
 			act(() => {
-				result.current.openRefillModal();
+				hook.result.current.openRefillModal();
 			});
-
 			await act(async () => {
-				await result.current.submitRefill(1, loadMeds);
+				await hook.result.current.submitRefill(1, loadMeds);
 			});
+			return { ...hook, loadMeds };
+		}
 
-			expect(result.current.refillError).toBe("refill.errors.unknown");
-			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
-			expect(result.current.refillSaving).toBe(false);
-			expect(result.current.showRefillModal).toBe(true);
-			expect(loadMeds).toHaveBeenCalledTimes(1);
-			expect(result.current.refillHistory).toEqual([entry]);
-			// One refill POST and one history GET: the refill is never retried automatically.
-			expect(authFetchMock).toHaveBeenCalledTimes(2);
-			expect(authFetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
-			expect(authFetchMock.mock.calls[1]?.[0]).toBe("/api/medications/1/refills");
-		});
+		const mockFetch = () => global.fetch as ReturnType<typeof vi.fn>;
+		it.each<[string, () => void]>([
+			["a network failure", () => mockFetch().mockRejectedValueOnce(new Error("offline"))],
+			["a 502 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 502 })],
+			["a 503 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 503 })],
+			["a 504 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 504 })],
+		])(
+			"reports an unknown outcome inline, silently reloads only the medications, and keeps the dialog open after %s",
+			async (_name, settle) => {
+				const { result, loadMeds } = await submitWithOutcome(settle);
 
-		it("keeps the known history when the refresh fails as well", async () => {
-			(global.fetch as ReturnType<typeof vi.fn>)
-				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([entry]) })
-				.mockRejectedValueOnce(new Error("offline"))
-				.mockRejectedValueOnce(new Error("offline"));
+				expect(result.current.refillError).toBe("refill.errors.unknown");
+				expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+				expect(result.current.refillSaving).toBe(false);
+				expect(result.current.showRefillModal).toBe(true);
+				expect(loadMeds).toHaveBeenCalledTimes(1);
+				expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+				// One refill POST only: the refill is never retried and the history is not reloaded.
+				expect(authFetchMock).toHaveBeenCalledTimes(1);
+				expect(authFetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+			}
+		);
+
+		it("keeps the history that was loaded before the failure", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve([entry]),
+			});
 			const { result } = renderHook(() => useRefill());
 			await act(async () => {
 				await result.current.loadRefillHistory(1);
@@ -336,6 +346,7 @@ describe("useRefill", () => {
 			act(() => {
 				result.current.openRefillModal();
 			});
+			(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
 
 			await act(async () => {
 				await result.current.submitRefill(1, vi.fn());
@@ -343,12 +354,29 @@ describe("useRefill", () => {
 
 			expect(result.current.refillError).toBe("refill.errors.unknown");
 			expect(result.current.refillHistory).toEqual([entry]);
+			expect(authFetchMock).toHaveBeenCalledTimes(2);
+		});
+
+		it("keeps the warning when the remaining prescription refills are capped automatically", async () => {
+			const { result } = await submitWithOutcome(() =>
+				(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"))
+			);
+
+			act(() => result.current.capRefillPacks(1));
+
+			expect(result.current.refillPacks).toBe(1);
+			expect(result.current.refillError).toBe("refill.errors.unknown");
+
+			act(() => result.current.setRefillPacks(2));
+
+			expect(result.current.refillPacks).toBe(2);
+			expect(result.current.refillError).toBeNull();
 		});
 
 		it.each([
 			["409", 409, "refill.errors.conflict"],
 			["500", 500, "refill.errors.failed"],
-		])("keeps the plain error and does not refresh for an HTTP %s rejection", async (_name, status, message) => {
+		])("keeps the plain error and does not reload for an HTTP %s rejection", async (_name, status, message) => {
 			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status });
 			const loadMeds = vi.fn();
 			const { result } = renderHook(() => useRefill());
@@ -471,7 +499,6 @@ describe("useRefill", () => {
 		it.each([
 			["a 409 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 409 })],
 			["a 500 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 500 })],
-			["a network failure", (request: ReturnType<typeof deferFetch>) => request.reject(new Error("offline"))],
 		])("ignores %s that arrives after the dialog was reopened", async (_name, settle) => {
 			const { result, request, loadMeds, pending } = submitThenReopen();
 
@@ -484,6 +511,26 @@ describe("useRefill", () => {
 			expect(result.current.refillSaving).toBe(false);
 			expect(result.current.showRefillModal).toBe(true);
 			expect(loadMeds).not.toHaveBeenCalled();
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it.each([
+			["a network failure", (request: ReturnType<typeof deferFetch>) => request.reject(new Error("offline"))],
+			["a 503 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 503 })],
+		])("still reloads the medications silently when an obsolete session gets %s", async (_name, settle) => {
+			const { result, request, loadMeds, pending } = submitThenReopen();
+
+			await act(async () => {
+				settle(request);
+				await pending();
+			});
+
+			// The outcome of the refill is unknown, so the stock is refreshed, but the reopened dialog is untouched.
+			expect(loadMeds).toHaveBeenCalledTimes(1);
+			expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+			expect(result.current.refillError).toBeNull();
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
 			expect(authFetchMock).toHaveBeenCalledTimes(1);
 		});
 
@@ -736,25 +783,21 @@ describe("useRefill", () => {
 				expect(result.current.refillHistory).toEqual([]);
 			});
 
-			it("is replaced by the refresh after a network failure", async () => {
+			it("still applies it when the refill ends with an unknown outcome while it is pending", async () => {
 				const { result, history, post, load, pending } = submitWhileHistoryPending();
-				const refresh = deferFetch();
 
 				await act(async () => {
 					post.reject(new Error("offline"));
-					await Promise.resolve();
+					await pending();
 				});
+				expect(result.current.refillError).toBe("refill.errors.unknown");
 				await act(async () => {
 					history.resolve({ ok: true, json: () => Promise.resolve([entry(1)]) });
 					await load();
 				});
-				expect(result.current.refillHistory).toEqual([]);
 
-				await act(async () => {
-					refresh.resolve({ ok: true, json: () => Promise.resolve([entry(1), entry(2)]) });
-					await pending();
-				});
-				expect(result.current.refillHistory).toEqual([entry(1), entry(2)]);
+				expect(result.current.refillHistory).toEqual([entry(1)]);
+				expect(authFetchMock).toHaveBeenCalledTimes(2);
 			});
 		});
 	});

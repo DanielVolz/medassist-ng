@@ -186,6 +186,7 @@ describe("App", () => {
 			setShowRefillModal: vi.fn(),
 			refillPacks: 0,
 			setRefillPacks: vi.fn(),
+			capRefillPacks: vi.fn(),
 			refillLoose: 0,
 			setRefillLoose: vi.fn(),
 			refillSaving: false,

@@ -143,6 +143,7 @@ export interface MedDetailModalProps {
 	// Refill state
 	refillPacks: number;
 	onRefillPacksChange: (value: number) => void;
+	onRefillPacksCap: (value: number) => void;
 	refillLoose: number;
 	onRefillLooseChange: (value: number) => void;
 	usePrescriptionRefill: boolean;
@@ -188,6 +189,7 @@ export function MedDetailModal({
 	asNeededHistoryRefreshVersion = 0,
 	refillPacks,
 	onRefillPacksChange,
+	onRefillPacksCap,
 	refillLoose,
 	onRefillLooseChange,
 	usePrescriptionRefill,
@@ -274,14 +276,14 @@ export function MedDetailModal({
 		if (!showRefillModal) return;
 		if (isAmountBasedPackageType(selectedMed.packageType) || !usePrescriptionRefill) return;
 		if (refillPacks <= remainingPrescriptionRefills) return;
-		onRefillPacksChange(remainingPrescriptionRefills);
+		onRefillPacksCap(remainingPrescriptionRefills);
 	}, [
 		selectedMed,
 		showRefillModal,
 		usePrescriptionRefill,
 		refillPacks,
 		remainingPrescriptionRefills,
-		onRefillPacksChange,
+		onRefillPacksCap,
 	]);
 
 	if (!selectedMed) return null;

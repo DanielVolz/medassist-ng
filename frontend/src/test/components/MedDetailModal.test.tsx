@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MedDetailModal } from "../../components/MedDetailModal";
+import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication, RefillEntry, StockThresholds } from "../../types";
 import * as utils from "../../utils";
+
+vi.mock("../../components/Auth", () => ({
+	useAuth: () => ({ authFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) }),
+}));
 
 const defaultSettings: StockThresholds = {
 	lowStockDays: 7,
@@ -54,6 +59,7 @@ const defaultProps = {
 	onCloseEditStockModal: vi.fn(),
 	refillPacks: 0,
 	onRefillPacksChange: vi.fn(),
+	onRefillPacksCap: vi.fn(),
 	refillLoose: 0,
 	onRefillLooseChange: vi.fn(),
 	usePrescriptionRefill: false,
@@ -1246,5 +1252,84 @@ describe("MedDetailModal bottle package type", () => {
 		// Should NOT show full blisters or partial blister labels
 		expect(screen.queryByText(/editStock\.fullBlisters/i)).not.toBeInTheDocument();
 		expect(screen.queryByText(/editStock\.partialBlisterPills/i)).not.toBeInTheDocument();
+	});
+});
+
+type RefillApi = ReturnType<typeof useRefill>;
+
+function RefillHarness({ med, apiRef }: { med: Medication; apiRef: { current: RefillApi | null } }) {
+	const refill = useRefill();
+	apiRef.current = refill;
+	return (
+		<MedDetailModal
+			{...defaultProps}
+			selectedMed={med}
+			showRefillModal={refill.showRefillModal}
+			usePrescriptionRefill={refill.usePrescriptionRefill}
+			onUsePrescriptionRefillChange={refill.setUsePrescriptionRefill}
+			refillPacks={refill.refillPacks}
+			onRefillPacksChange={refill.setRefillPacks}
+			onRefillPacksCap={refill.capRefillPacks}
+			refillError={refill.refillError}
+		/>
+	);
+}
+
+describe("MedDetailModal prescription refill cap", () => {
+	const prescriptionMed = (remaining: number): Medication => ({
+		...mockMedication,
+		prescriptionEnabled: true,
+		prescriptionAuthorizedRefills: 5,
+		prescriptionRemainingRefills: remaining,
+	});
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.spyOn(window.history, "pushState").mockImplementation(() => {});
+		vi.spyOn(window.history, "back").mockImplementation(() => {});
+	});
+
+	it("caps the packs through the automatic setter instead of the user edit handler", () => {
+		const onRefillPacksChange = vi.fn();
+		const onRefillPacksCap = vi.fn();
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={prescriptionMed(2)}
+				showRefillModal={true}
+				usePrescriptionRefill={true}
+				refillPacks={4}
+				onRefillPacksChange={onRefillPacksChange}
+				onRefillPacksCap={onRefillPacksCap}
+			/>
+		);
+
+		expect(onRefillPacksCap).toHaveBeenCalledWith(2);
+		expect(onRefillPacksChange).not.toHaveBeenCalled();
+	});
+
+	it("keeps the unknown-outcome warning when the refreshed refills lower the cap", async () => {
+		const apiRef: { current: RefillApi | null } = { current: null };
+		const current = () => {
+			if (!apiRef.current) throw new Error("hook not rendered");
+			return apiRef.current;
+		};
+		(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
+
+		const { rerender } = render(<RefillHarness med={prescriptionMed(3)} apiRef={apiRef} />);
+		act(() => current().openRefillModal());
+		act(() => current().setUsePrescriptionRefill(true));
+		act(() => current().setRefillPacks(3));
+		await act(async () => {
+			await current().submitRefill(1, vi.fn(), true);
+		});
+		expect(screen.getByText("refill.errors.unknown")).toBeInTheDocument();
+
+		// The recovery reload reports fewer remaining refills than the pending pack count.
+		rerender(<RefillHarness med={prescriptionMed(1)} apiRef={apiRef} />);
+
+		expect(current().refillPacks).toBe(1);
+		expect(screen.getByText("refill.errors.unknown")).toBeInTheDocument();
 	});
 });

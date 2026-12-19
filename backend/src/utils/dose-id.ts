@@ -1,4 +1,5 @@
 import {
+	canonicalizeDoseDayKey,
 	canonicalizeDoseId,
 	doseDayKeyToLocalDayStartMs,
 	getDoseDayKeyMs,
@@ -116,10 +117,14 @@ export function buildDoseDateRange(startMs: number, endMs: number, userTimezone:
 	};
 }
 
-/** Canonical IDs are compared by day key; legacy IDs carry a local-midnight timestamp and keep the instant range. */
+/**
+ * Legacy keys written in this server's time zone are first mapped to their calendar day and compared by day key,
+ * like canonical IDs. Only keys from an unrecognizable time zone keep the instant range.
+ */
 export function isDoseWithinDateRange(dose: ParsedDoseId, range: DoseDateRange): boolean {
-	if (isCanonicalDoseDayKey(dose.dayKeyMs)) {
-		return dose.dayKeyMs >= range.firstDayKeyMs && dose.dayKeyMs < range.endDayKeyMs;
+	const dayKeyMs = canonicalizeDoseDayKey(dose.dayKeyMs);
+	if (isCanonicalDoseDayKey(dayKeyMs)) {
+		return dayKeyMs >= range.firstDayKeyMs && dayKeyMs < range.endDayKeyMs;
 	}
 	return dose.dayKeyMs >= range.startMs && dose.dayKeyMs < range.endMs;
 }

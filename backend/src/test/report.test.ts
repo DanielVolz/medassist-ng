@@ -457,5 +457,18 @@ describe("Report route as-needed audit data", () => {
 				19, 20,
 			]);
 		});
+
+		it("reports legacy rows of a server east of the user's time zone on the selected day", async () => {
+			process.env.TZ = "Pacific/Auckland";
+			await seedDoses([
+				{ day: 19, doseId: legacyDoseId(19) },
+				{ day: 20, doseId: legacyDoseId(20) },
+			]);
+
+			// Auckland midnight of Dec 19 (Dec 18 11:00Z) lies before the New York range start (Dec 19 05:00Z).
+			const days = await reportedDays("America/New_York", "2026-12-19T05:00:00.000Z", "2026-12-20T05:00:00.000Z");
+
+			expect(days).toEqual([19]);
+		});
 	});
 });

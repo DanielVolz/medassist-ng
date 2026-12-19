@@ -381,6 +381,114 @@ describe("useRefill", () => {
 		});
 	});
 
+	describe("stale refill responses", () => {
+		type FakeResponse = { ok: boolean; status?: number; json?: () => Promise<unknown> };
+
+		function deferFetch() {
+			let resolve: (value: FakeResponse) => void = () => {};
+			let reject: (reason: Error) => void = () => {};
+			const promise = new Promise<FakeResponse>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(promise);
+			return { resolve, reject };
+		}
+
+		// Submits for medication A, closes the dialog, and reopens it (for medication B) while A is pending.
+		function submitThenReopen() {
+			const request = deferFetch();
+			const loadMeds = vi.fn();
+			const hook = renderHook(() => useRefill());
+			act(() => hook.result.current.openRefillModal());
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = hook.result.current.submitRefill(1, loadMeds);
+			});
+			expect(hook.result.current.refillSaving).toBe(true);
+			act(() => hook.result.current.closeRefillModal());
+			act(() => hook.result.current.openRefillModal());
+			return { ...hook, request, loadMeds, pending: () => pending };
+		}
+
+		it.each([
+			["a 409 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 409 })],
+			["a 500 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 500 })],
+			["a network failure", (request: ReturnType<typeof deferFetch>) => request.reject(new Error("offline"))],
+		])("ignores %s that arrives after the dialog was reopened", async (_name, settle) => {
+			const { result, request, loadMeds, pending } = submitThenReopen();
+
+			await act(async () => {
+				settle(request);
+				await pending();
+			});
+
+			expect(result.current.refillError).toBeNull();
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
+			expect(loadMeds).not.toHaveBeenCalled();
+		});
+
+		it("does not close or reset the reopened dialog when an obsolete refill succeeds", async () => {
+			const { result, request, loadMeds, pending } = submitThenReopen();
+			act(() => result.current.setRefillPacks(3));
+
+			await act(async () => {
+				request.resolve({ ok: true, json: () => Promise.resolve([]) });
+				await pending();
+			});
+
+			expect(result.current.showRefillModal).toBe(true);
+			expect(result.current.refillPacks).toBe(3);
+			// The refill was recorded, so the medications are refreshed, but the history of another medication is not.
+			expect(loadMeds).toHaveBeenCalledTimes(1);
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
+			expect(window.history.back).toHaveBeenCalledTimes(1);
+		});
+
+		it("keeps a newer in-flight submit saving when an obsolete request settles", async () => {
+			const { result, request: stale, pending } = submitThenReopen();
+			const newer = deferFetch();
+			let newerPending: Promise<void> = Promise.resolve();
+			act(() => {
+				newerPending = result.current.submitRefill(2, vi.fn());
+			});
+
+			await act(async () => {
+				stale.resolve({ ok: false, status: 500 });
+				await pending();
+			});
+			expect(result.current.refillSaving).toBe(true);
+			expect(result.current.refillError).toBeNull();
+
+			await act(async () => {
+				newer.resolve({ ok: false, status: 409 });
+				await newerPending;
+			});
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.refillError).toBe("refill.errors.conflict");
+		});
+
+		it("still reports a failure inline when the dialog stays open", async () => {
+			const request = deferFetch();
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = result.current.submitRefill(1, vi.fn());
+			});
+
+			await act(async () => {
+				request.resolve({ ok: false, status: 409 });
+				await pending;
+			});
+
+			expect(result.current.refillError).toBe("refill.errors.conflict");
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
+		});
+	});
+
 	it("does not submit refill if both values are 0", async () => {
 		const { result } = renderHook(() => useRefill());
 

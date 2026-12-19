@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
 import type { Coverage, Medication, RefillEntry } from "../types";
@@ -65,6 +65,9 @@ export function useRefill(): UseRefillReturn {
 	const [refillError, setRefillError] = useState<string | null>(null);
 	const [refillHistory, setRefillHistory] = useState<RefillEntry[]>([]);
 	const [refillHistoryExpanded, setRefillHistoryExpanded] = useState(false);
+	// Identifies the current refill dialog session and submit. Opening, resetting, dismissing, and
+	// submitting advance it so a response that arrives later can tell it is obsolete.
+	const refillGenerationRef = useRef(0);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
@@ -89,6 +92,7 @@ export function useRefill(): UseRefillReturn {
 	}, []);
 
 	const resetRefillForm = useCallback(() => {
+		refillGenerationRef.current += 1;
 		setRefillPacksValue(1);
 		setRefillLooseValue(0);
 		setUsePrescriptionRefillValue(false);
@@ -128,7 +132,9 @@ export function useRefill(): UseRefillReturn {
 	);
 
 	const dismissRefillModal = useCallback(() => {
+		refillGenerationRef.current += 1;
 		setShowRefillModal(false);
+		setRefillSaving(false);
 		setRefillError(null);
 	}, []);
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
@@ -141,6 +147,9 @@ export function useRefill(): UseRefillReturn {
 	const submitRefill = useCallback(
 		async (medId: number, loadMeds: () => void, usePrescription: boolean = false) => {
 			if (refillPacks < 1 && refillLoose < 1) return;
+			refillGenerationRef.current += 1;
+			const generation = refillGenerationRef.current;
+			const isObsolete = () => refillGenerationRef.current !== generation;
 			setRefillSaving(true);
 			setRefillError(null);
 			try {
@@ -154,6 +163,13 @@ export function useRefill(): UseRefillReturn {
 						usePrescription,
 					}),
 				});
+				if (isObsolete()) {
+					// The dialog was closed or reopened while the request was pending. The refill itself was
+					// still recorded, so refresh the medications, but leave the dialog and the refill history
+					// (which may now belong to another medication) untouched.
+					if (res.ok) loadMeds();
+					return;
+				}
 				if (res.ok) {
 					resetRefillForm();
 					closeRefillModal();
@@ -167,6 +183,7 @@ export function useRefill(): UseRefillReturn {
 					setRefillError(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
 				}
 			} catch {
+				if (isObsolete()) return;
 				setRefillError(t("refill.errors.failed"));
 			}
 			setRefillSaving(false);

@@ -341,7 +341,7 @@ describe("useRefill", () => {
 		};
 
 		const mockCoverage = {
-			all: [{ name: "Test Med", medsLeft: 20, daysLeft: 10 }] as Coverage[],
+			all: [{ name: "Test Med", medsLeft: 20, stockFloor: 20, daysLeft: 10 }] as Coverage[],
 		};
 
 		act(() => {
@@ -353,6 +353,40 @@ describe("useRefill", () => {
 		expect(result.current.editStockFullBlisters).toBe(1); // (20 - 5 loose) / 10 = 1
 		expect(result.current.editStockPartialBlisterPills).toBe(5); // (20 - 5 loose) % 10 = 5
 		expect(result.current.editStockLoosePills).toBe(5); // loose pills are tracked separately
+	});
+
+	it("prefills the floored raw stock so an unchanged save does not raise it", async () => {
+		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
+		const { result } = renderHook(() => useRefill());
+		const bottleMed: Medication = {
+			id: 5,
+			name: "Rounding Bottle",
+			packageType: "bottle",
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 1,
+			totalPills: 120,
+			looseTablets: 120,
+			takenBy: [],
+			blisters: [],
+			updatedAt: null,
+		};
+		// Raw stock 99.96 displays as 100 (medsLeft) but the backend floors it to 99.
+		const coverage = { name: bottleMed.name, medsLeft: 100, stockFloor: 99, daysLeft: 99 } as Coverage;
+
+		act(() => {
+			result.current.openEditStockModal(bottleMed, { all: [coverage] });
+		});
+
+		expect(result.current.editStockPartialBlisterPills).toBe(99);
+
+		await act(async () => {
+			await result.current.submitStockCorrection(5, bottleMed, vi.fn());
+		});
+
+		const [, requestInit] = authFetchMock.mock.calls[0] ?? [];
+		// Desired total 99 against a 120 base; the rounded display value 100 would have produced -20.
+		expect(parseRequestBody(requestInit)).toEqual({ stockAdjustment: -21 });
 	});
 
 	it("prefills bottle correction with total pills in partial field", () => {
@@ -374,7 +408,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(bottleMed, {
-				all: [{ name: "Bottle Test", medsLeft: 148, daysLeft: 148 }] as Coverage[],
+				all: [{ name: "Bottle Test", medsLeft: 148, stockFloor: 148, daysLeft: 148 }] as Coverage[],
 			});
 		});
 
@@ -465,7 +499,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(blisterMed, {
-				all: [{ name: "Zero Reset Blister", medsLeft: 31, daysLeft: 31 }] as Coverage[],
+				all: [{ name: "Zero Reset Blister", medsLeft: 31, stockFloor: 31, daysLeft: 31 }] as Coverage[],
 			});
 			result.current.setEditStockFullBlisters(0);
 			result.current.setEditStockPartialBlisterPills(0);
@@ -512,7 +546,7 @@ describe("useRefill", () => {
 			const body = await submitZeroedStockCorrection({
 				id,
 				med,
-				coverage: { name, medsLeft: 25, daysLeft: 25 } as Coverage,
+				coverage: { name, medsLeft: 25, stockFloor: 25, daysLeft: 25 } as Coverage,
 			});
 
 			expect(body).toEqual({
@@ -574,7 +608,7 @@ describe("useRefill", () => {
 		const body = await submitZeroedStockCorrection({
 			id,
 			med,
-			coverage: { name: med.name, medsLeft: coverage, daysLeft: coverage } as Coverage,
+			coverage: { name: med.name, medsLeft: coverage, stockFloor: coverage, daysLeft: coverage } as Coverage,
 		});
 
 		expect(body).toEqual({
@@ -612,7 +646,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(tubeMed, {
-				all: [{ name: tubeMed.name, medsLeft: 24, daysLeft: 12 }] as Coverage[],
+				all: [{ name: tubeMed.name, medsLeft: 24, stockFloor: 24, daysLeft: 12 }] as Coverage[],
 			});
 			result.current.setEditStockPartialBlisterPills(24);
 		});
@@ -659,7 +693,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(liquidMed, {
-				all: [{ name: liquidMed.name, medsLeft: 180, daysLeft: 36 }] as Coverage[],
+				all: [{ name: liquidMed.name, medsLeft: 180, stockFloor: 180, daysLeft: 36 }] as Coverage[],
 			});
 			result.current.setEditStockFullBlisters(2);
 			result.current.setEditStockPartialBlisterPills(300);
@@ -702,7 +736,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(bottleMed, {
-				all: [{ name: "Capacity Bottle", medsLeft: 25, daysLeft: 25 }] as Coverage[],
+				all: [{ name: "Capacity Bottle", medsLeft: 25, stockFloor: 25, daysLeft: 25 }] as Coverage[],
 			});
 		});
 
@@ -753,7 +787,7 @@ describe("useRefill", () => {
 		// User sees 26 pills → 5 full blisters (5pills each) + 1 partial
 		act(() => {
 			result.current.openEditStockModal(blisterMed, {
-				all: [{ name: "Blister Med", medsLeft: 26, daysLeft: 26 }] as Coverage[],
+				all: [{ name: "Blister Med", medsLeft: 26, stockFloor: 26, daysLeft: 26 }] as Coverage[],
 			});
 		});
 
@@ -798,7 +832,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(blisterMed, {
-				all: [{ name: "Loose Friendly", medsLeft: 0, daysLeft: 0 }] as Coverage[],
+				all: [{ name: "Loose Friendly", medsLeft: 0, stockFloor: 0, daysLeft: 0 }] as Coverage[],
 			});
 			// sealed package part at max (20), loose adds +7 beyond max
 			result.current.setEditStockFullBlisters(2);
@@ -841,7 +875,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(blisterMed, {
-				all: [{ name: "Carry Partial", medsLeft: 54, daysLeft: 54 }] as Coverage[],
+				all: [{ name: "Carry Partial", medsLeft: 54, stockFloor: 54, daysLeft: 54 }] as Coverage[],
 			});
 			// 10 full + 5 partial + 2 loose should canonicalize to 11 full + 0 partial + 2 loose => 57
 			result.current.setEditStockFullBlisters(10);
@@ -880,7 +914,7 @@ describe("useRefill", () => {
 
 		act(() => {
 			result.current.openEditStockModal(blisterMed, {
-				all: [{ name: "Loose Separate", medsLeft: 54, daysLeft: 54 }] as Coverage[],
+				all: [{ name: "Loose Separate", medsLeft: 54, stockFloor: 54, daysLeft: 54 }] as Coverage[],
 			});
 		});
 

@@ -12,7 +12,7 @@ import {
 	isPackageAmountPackageType,
 	isTubePackageType,
 } from "../types";
-import { findMedCoverage } from "../utils/schedule";
+import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
 
 export interface UseRefillReturn {
@@ -308,8 +308,7 @@ export function useRefill(): UseRefillReturn {
 		// Get current stock from coverage (after consumption)
 		const medCoverage = findMedCoverage(coverage.all, selectedMed);
 		const dbTotal = getMedTotal(selectedMed);
-		// Floor like the backend, so saving the prefilled values unchanged never raises the stock.
-		const currentStock = Math.max(0, Math.floor(medCoverage ? medCoverage.medsLeft : dbTotal));
+		const currentStock = getCoverageStockFloor(medCoverage, dbTotal);
 
 		// Bottle correction uses only total pills input.
 		// For blister, keep loose pills separated from sealed blister/partial counts.

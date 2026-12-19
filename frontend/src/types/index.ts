@@ -310,6 +310,8 @@ export type Coverage = {
 	medicationId?: number;
 	name: string;
 	medsLeft: number;
+	/** Whole units the backend counts as in stock (floored raw value, not the 1-decimal display value). Set by calculateCoverage. */
+	stockFloor?: number;
 	daysLeft: number | null;
 	depletionDate: string | null;
 	depletionTime: number | null;

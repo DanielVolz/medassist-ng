@@ -31,6 +31,7 @@ const mockMedication: Medication = {
 const mockCoverage: Coverage = {
 	name: "Test Med",
 	medsLeft: 25,
+	stockFloor: 25,
 	daysLeft: 25,
 	depletionDate: "2024-04-01",
 	depletionTime: Date.now() + 25 * 86400000,
@@ -944,6 +945,57 @@ describe("MedDetailModal partial blister normalization", () => {
 	});
 });
 
+describe("MedDetailModal stock correction baseline", () => {
+	const bottleMed: Medication = {
+		...mockMedication,
+		packageType: "bottle",
+		packCount: 0,
+		blistersPerPack: 1,
+		pillsPerBlister: 1,
+		looseTablets: 100,
+		totalPills: 100,
+	};
+
+	function renderPrefilledCorrection(medsLeft: number, stockFloor: number, prefill: number) {
+		const coverage: Coverage = {
+			name: "Test Med",
+			medsLeft,
+			stockFloor,
+			daysLeft: 20,
+			depletionDate: "2024-04-01",
+			depletionTime: Date.now() + 20 * 86400000,
+			nextDose: null,
+		};
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={bottleMed}
+				coverage={{ all: [coverage] }}
+				showEditStockModal={true}
+				editStockPartialBlisterPills={prefill}
+			/>
+		);
+
+		const differenceLabel = within(getEditStockDialog()).getByText("editStock.difference:");
+		return differenceLabel.parentElement as HTMLElement;
+	}
+
+	it("shows no difference for the floored prefill of a fractional stock", () => {
+		const differenceRow = renderPrefilledCorrection(20.7, 20, 20);
+
+		expect(differenceRow).toHaveTextContent(/^editStock\.difference:\s*0\b/);
+		expect(differenceRow).not.toHaveTextContent("-1");
+	});
+
+	it("shows no difference when display rounding reaches the next whole unit", () => {
+		const differenceRow = renderPrefilledCorrection(100, 99, 99);
+
+		expect(differenceRow).toHaveTextContent(/^editStock\.difference:\s*0\b/);
+		expect(differenceRow).not.toHaveTextContent("-1");
+	});
+});
+
 describe("MedDetailModal stock overflow warning", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -1066,6 +1118,7 @@ describe("MedDetailModal bottle package type", () => {
 	const bottleCoverage: Coverage = {
 		name: "Bottle Med",
 		medsLeft: 80,
+		stockFloor: 80,
 		daysLeft: 80,
 		depletionDate: "2024-06-01",
 		depletionTime: Date.now() + 80 * 86400000,

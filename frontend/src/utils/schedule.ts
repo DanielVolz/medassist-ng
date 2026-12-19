@@ -34,6 +34,14 @@ export function findMedCoverage(coverage: Coverage[], med: Medication): Coverage
 }
 
 /**
+ * Whole-unit stock used for the stock correction prefill and its summary baseline.
+ * Floors like the backend so saving the prefilled values unchanged never raises the stock.
+ */
+export function getCoverageStockFloor(entry: Coverage | undefined, dbTotal: number): number {
+	return Math.max(0, entry?.stockFloor ?? Math.floor(dbTotal));
+}
+
+/**
  * Build schedule preview events for medications
  */
 export function buildSchedulePreview(
@@ -255,6 +263,8 @@ export function calculateCoverage(
 			medicationId: m.id,
 			name: displayName,
 			medsLeft: Number(medsLeft.toFixed(1)),
+			// toFixed(6) absorbs float noise (8.999999999999998 -> 9) before flooring like the backend.
+			stockFloor: Math.floor(Number(medsLeft.toFixed(6))),
 			daysLeft,
 			depletionDate,
 			depletionTime: depletionMs,

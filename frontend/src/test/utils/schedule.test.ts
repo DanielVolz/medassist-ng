@@ -7,6 +7,7 @@ import {
 	computeMissedPastDoseIds,
 	expandDoseIds,
 	findMedCoverage,
+	getCoverageStockFloor,
 	getReminderStatusText,
 	getStockStatus,
 	isDoseDismissed,
@@ -2545,6 +2546,94 @@ describe("weekday intake schedules", () => {
 			medsLeft: 9,
 			daysLeft: 21,
 		});
+	});
+});
+
+describe("calculateCoverage stockFloor", () => {
+	beforeEach(() => {
+		vi.setSystemTime(new Date("2024-03-15T12:00:00Z"));
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function coverageAfterManualDoses(totalPills: number, usage: number, doseCount: number): Coverage {
+		const med: Medication = {
+			id: 1,
+			name: "Bottle",
+			packageType: "bottle",
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 1,
+			totalPills,
+			looseTablets: totalPills,
+			takenBy: [],
+			blisters: [{ usage, every: 1, start: "2024-03-01T09:00:00" }],
+			updatedAt: null,
+		};
+		const takenDoses = new Set<string>();
+		for (let day = 0; day < doseCount; day++) {
+			takenDoses.add(`1-0-${new Date(2024, 2, 1 + day).getTime()}`);
+		}
+
+		return calculateCoverage([med], [], "en", 7, "manual", takenDoses).all[0];
+	}
+
+	it("floors the raw stock while medsLeft keeps its rounded display value", () => {
+		const entry = coverageAfterManualDoses(100, 0.04, 1);
+
+		expect(entry.medsLeft).toBe(100);
+		expect(entry.stockFloor).toBe(99);
+	});
+
+	it("floors a fractional stock to the whole unit", () => {
+		const entry = coverageAfterManualDoses(21, 0.3, 1);
+
+		expect(entry.medsLeft).toBe(20.7);
+		expect(entry.stockFloor).toBe(20);
+	});
+
+	it("absorbs floating point drift below a whole unit", () => {
+		// 10 - 10 * 0.7 evaluates to 2.999999999999999
+		const entry = coverageAfterManualDoses(10, 0.7, 10);
+
+		expect(entry.stockFloor).toBe(3);
+	});
+
+	it("never goes below zero", () => {
+		const entry = coverageAfterManualDoses(2, 1, 5);
+
+		expect(entry.medsLeft).toBe(0);
+		expect(entry.stockFloor).toBe(0);
+	});
+});
+
+describe("getCoverageStockFloor", () => {
+	const entry = (stockFloor: number | undefined): Coverage => ({
+		name: "Med",
+		medsLeft: 20.7,
+		stockFloor,
+		daysLeft: null,
+		depletionDate: null,
+		depletionTime: null,
+		nextDose: null,
+	});
+
+	it("uses the coverage stock floor when available", () => {
+		expect(getCoverageStockFloor(entry(20), 50)).toBe(20);
+	});
+
+	it("falls back to the floored database total without coverage", () => {
+		expect(getCoverageStockFloor(undefined, 12.9)).toBe(12);
+	});
+
+	it("falls back to the database total when the entry has no stock floor", () => {
+		expect(getCoverageStockFloor(entry(undefined), 7)).toBe(7);
+	});
+
+	it("never returns a negative stock", () => {
+		expect(getCoverageStockFloor(undefined, -3)).toBe(0);
 	});
 });
 

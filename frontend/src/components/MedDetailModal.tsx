@@ -53,7 +53,7 @@ import {
 } from "../utils";
 import { getIntakeFrequencyText, getMedicationIntakes } from "../utils/intake-schedule";
 import { getLiquidCountUnitLabel } from "../utils/intake-units";
-import { findMedCoverage, getStockStatus } from "../utils/schedule";
+import { findMedCoverage, getCoverageStockFloor, getStockStatus } from "../utils/schedule";
 import { splitCurrentBlisterStock } from "../utils/stock";
 import { AsNeededIntakeHistory } from "./AsNeededIntakeHistory";
 import stepperClasses from "./FormNumberStepper.module.css";
@@ -543,7 +543,7 @@ export function MedDetailModal({
 
 				{(() => {
 					const dbTotal = getMedTotal(selectedMed);
-					const currentTotal = medCoverage ? Math.round(medCoverage.medsLeft) : dbTotal;
+					const currentTotal = getCoverageStockFloor(medCoverage, dbTotal);
 					const isBottle = isAmountBasedPackageType(selectedMed.packageType);
 					const enteredTotal = isLiquidPackage
 						? Math.min(liquidCapacity, editStockPartialBlisterPills)

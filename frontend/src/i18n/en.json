@@ -1048,8 +1048,14 @@
   "refill": {
     "saveFirst": "Save medication first to enable refill",
     "title": "Refill",
+    "errors": {
+      "failed": "Refill could not be saved. Please try again.",
+      "conflict": "The medication changed or no prescription refills are left. Reload and try again."
+    },
     "packs": "Packs to add",
     "pillsToAdd": "Pills to add",
+    "puffsToAdd": "Puffs to add",
+    "injectionsToAdd": "Injections to add",
     "loosePills": "Loose pills to add",
     "pillsPerPack": "1 pack = {{count}} pills",
     "addToStock": "Add to Stock",

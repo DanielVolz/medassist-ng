@@ -24,6 +24,16 @@ function normalizeIntakeUsageForStock(intake: Intake, med: Medication): number {
 }
 
 /**
+ * Find the coverage entry of a medication. Names are not unique, so the medication ID wins when
+ * the entries carry one.
+ */
+export function findMedCoverage(coverage: Coverage[], med: Medication): Coverage | undefined {
+	const byId = coverage.find((entry) => entry.medicationId === med.id);
+	if (byId) return byId;
+	return coverage.find((entry) => entry.medicationId === undefined && entry.name === getMedDisplayName(med));
+}
+
+/**
  * Build schedule preview events for medications
  */
 export function buildSchedulePreview(
@@ -242,6 +252,7 @@ export function calculateCoverage(
 		const nextEvent = events.find((e) => e.medName === displayName);
 
 		return {
+			medicationId: m.id,
 			name: displayName,
 			medsLeft: Number(medsLeft.toFixed(1)),
 			daysLeft,

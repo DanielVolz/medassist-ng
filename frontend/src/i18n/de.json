@@ -1048,8 +1048,14 @@
   "refill": {
     "saveFirst": "Speichere das Medikament zuerst, um Nachfüllen zu aktivieren",
     "title": "Nachfüllen",
+    "errors": {
+      "failed": "Das Nachfüllen konnte nicht gespeichert werden. Bitte versuche es erneut.",
+      "conflict": "Das Medikament wurde geändert oder es sind keine Rezept-Nachfüllungen mehr übrig. Lade neu und versuche es erneut."
+    },
     "packs": "Packungen hinzufügen",
     "pillsToAdd": "Tabletten hinzufügen",
+    "puffsToAdd": "Hübe hinzufügen",
+    "injectionsToAdd": "Injektionen hinzufügen",
     "loosePills": "Lose Tabletten hinzufügen",
     "pillsPerPack": "1 Packung = {{count}} Tabletten",
     "addToStock": "Zum Bestand hinzufügen",

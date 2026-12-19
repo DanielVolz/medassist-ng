@@ -989,6 +989,29 @@ describe("MedDetailModal stock overflow warning", () => {
 	});
 });
 
+describe("MedDetailModal blister stock with loose pills", () => {
+	it("counts loose pills toward the displayed total instead of warning about overflow", () => {
+		const coverage: Coverage = {
+			name: "Test Med",
+			medsLeft: 40,
+			daysLeft: 40,
+			depletionDate: "2024-03-01",
+			depletionTime: Date.now() + 40 * 86400000,
+			nextDose: null,
+		};
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={{ ...mockMedication, looseTablets: 10 }}
+				coverage={{ all: [coverage] }}
+			/>
+		);
+
+		expect(screen.getByText("40 / 40").querySelector("svg")).not.toBeInTheDocument();
+	});
+});
+
 describe("MedDetailModal amount-based stock display", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -1078,6 +1101,22 @@ describe("MedDetailModal bottle package type", () => {
 
 		// Should show total capacity
 		expect(screen.getByText(/form\.totalCapacity/i)).toBeInTheDocument();
+	});
+
+	it.each([
+		{ packageType: "inhaler", label: "refill.puffsToAdd" },
+		{ packageType: "injection", label: "refill.injectionsToAdd" },
+	] as const)("labels the refill quantity by unit for $packageType", ({ packageType, label }) => {
+		render(
+			<MedDetailModal
+				{...bottleProps}
+				selectedMed={{ ...bottleProps.selectedMed, packageType }}
+				showRefillModal={true}
+			/>
+		);
+
+		expect(screen.getByText(label)).toBeInTheDocument();
+		expect(screen.queryByText("refill.pillsToAdd")).not.toBeInTheDocument();
 	});
 
 	it("shows pills-only refill modal for bottle type", () => {

@@ -10,7 +10,7 @@ import { useMedications } from "../hooks/useMedications";
 import { useRefill } from "../hooks/useRefill";
 import { useSettings } from "../hooks/useSettings";
 import { useShare } from "../hooks/useShare";
-import type { Coverage, FormState, Medication, ScheduleEvent, StockThresholds } from "../types";
+import type { Coverage, Medication, ScheduleEvent, StockThresholds } from "../types";
 import { getSystemLocale, setDefaultFormattingTimezone } from "../utils/formatters";
 import { settingsChanged as hasSettingsChanged } from "../utils/settings";
 import { ShareContextProvider } from "./ShareContext";
@@ -158,13 +158,7 @@ export interface AppContextValue {
 	editStockSaving: boolean;
 	editStockMedication: Medication | null;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (
-		medId: number,
-		editingId: number | null,
-		setForm: React.Dispatch<React.SetStateAction<FormState>>,
-		loadMeds: () => void,
-		usePrescription?: boolean
-	) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: () => void, usePrescription?: boolean) => Promise<void>;
 	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;

@@ -624,9 +624,8 @@ function AppContent() {
 		await ctx.submitStockCorrection(medId, stockCorrectionMed, loadMeds);
 	};
 
-	// For MedDetailModal: refill without form update (not editing)
 	const handleSubmitRefill = async (medId: number, usePrescription: boolean = false) => {
-		await ctx.submitRefill(medId, null, () => {}, loadMeds, usePrescription);
+		await ctx.submitRefill(medId, loadMeds, usePrescription);
 	};
 
 	useEffect(() => {

@@ -1048,8 +1048,14 @@
   "refill": {
     "saveFirst": "Guarda el medicamento primero para habilitar la reposición",
     "title": "Reposición",
+    "errors": {
+      "failed": "No se pudo guardar la reposición. Inténtalo de nuevo.",
+      "conflict": "El medicamento cambió o no quedan reposiciones de la receta. Recarga e inténtalo de nuevo."
+    },
     "packs": "Cajas a añadir",
     "pillsToAdd": "Pastillas a añadir",
+    "puffsToAdd": "Inhalaciones a añadir",
+    "injectionsToAdd": "Inyecciones a añadir",
     "loosePills": "Pastillas sueltas a añadir",
     "pillsPerPack": "1 caja = {{count}} pastillas",
     "addToStock": "Añadir al Inventario",

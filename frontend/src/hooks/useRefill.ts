@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
-import type { Coverage, FormState, Medication, RefillEntry } from "../types";
+import { useFeedback } from "../context/FeedbackContext";
+import type { Coverage, Medication, RefillEntry } from "../types";
 import {
 	getMedTotal,
 	getPackageSize,
@@ -10,6 +12,7 @@ import {
 	isPackageAmountPackageType,
 	isTubePackageType,
 } from "../types";
+import { findMedCoverage } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
 
 export interface UseRefillReturn {
@@ -42,13 +45,7 @@ export interface UseRefillReturn {
 	// Actions
 	clearRefillState: () => void;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (
-		medId: number,
-		editingId: number | null,
-		setForm: React.Dispatch<React.SetStateAction<FormState>>,
-		loadMeds: () => void,
-		usePrescription?: boolean
-	) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: () => void, usePrescription?: boolean) => Promise<void>;
 	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
@@ -58,6 +55,8 @@ export interface UseRefillReturn {
 
 export function useRefill(): UseRefillReturn {
 	const { authFetch } = useAuth();
+	const { showFeedback } = useFeedback();
+	const { t } = useTranslation();
 	// Refill state
 	const [showRefillModal, setShowRefillModal] = useState(false);
 	const [refillPacks, setRefillPacks] = useState(1);
@@ -124,13 +123,7 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a refill
 	const submitRefill = useCallback(
-		async (
-			medId: number,
-			editingId: number | null,
-			setForm: React.Dispatch<React.SetStateAction<FormState>>,
-			loadMeds: () => void,
-			usePrescription: boolean = false
-		) => {
+		async (medId: number, loadMeds: () => void, usePrescription: boolean = false) => {
 			if (refillPacks < 1 && refillLoose < 1) return;
 			setRefillSaving(true);
 			try {
@@ -145,19 +138,6 @@ export function useRefill(): UseRefillReturn {
 					}),
 				});
 				if (res.ok) {
-					const data = await res.json();
-					// Update form values if we're in edit mode
-					if (editingId === medId && data.newStock) {
-						setForm((f) => ({
-							...f,
-							packCount: String(data.newStock.packCount),
-							looseTablets: String(data.newStock.looseTablets),
-							prescriptionRemainingRefills:
-								data.prescription?.remainingRefills != null
-									? String(data.prescription.remainingRefills)
-									: f.prescriptionRemainingRefills,
-						}));
-					}
 					// Reset refill form
 					setRefillPacks(1);
 					setRefillLoose(0);
@@ -167,13 +147,19 @@ export function useRefill(): UseRefillReturn {
 					loadMeds();
 					// Reload refill history
 					await loadRefillHistory(medId);
+				} else {
+					// 409 means the medication or its prescription refills changed; the user must reload.
+					showFeedback({
+						message: t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"),
+						tone: "error",
+					});
 				}
 			} catch {
-				// ignore
+				showFeedback({ message: t("refill.errors.failed"), tone: "error" });
 			}
 			setRefillSaving(false);
 		},
-		[authFetch, refillPacks, refillLoose, closeRefillModal, loadRefillHistory]
+		[authFetch, refillPacks, refillLoose, closeRefillModal, loadRefillHistory, showFeedback, t]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
@@ -320,9 +306,10 @@ export function useRefill(): UseRefillReturn {
 		const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
 		const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);
 		// Get current stock from coverage (after consumption)
-		const medCoverage = coverage.all.find((c) => c.name === selectedMed.name);
+		const medCoverage = findMedCoverage(coverage.all, selectedMed);
 		const dbTotal = getMedTotal(selectedMed);
-		const currentStock = Math.max(0, medCoverage ? Math.round(medCoverage.medsLeft) : dbTotal);
+		// Floor like the backend, so saving the prefilled values unchanged never raises the stock.
+		const currentStock = Math.max(0, Math.floor(medCoverage ? medCoverage.medsLeft : dbTotal));
 
 		// Bottle correction uses only total pills input.
 		// For blister, keep loose pills separated from sealed blister/partial counts.

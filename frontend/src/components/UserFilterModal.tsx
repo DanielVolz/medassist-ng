@@ -15,7 +15,7 @@ import { getSystemLocale } from "../utils/formatters";
 import { getIntakeFrequencyText, getMedicationIntakes } from "../utils/intake-schedule";
 import { getLiquidCountUnitLabel } from "../utils/intake-units";
 import { personTagsMatch } from "../utils/person-tags";
-import { getStockStatus } from "../utils/schedule";
+import { findMedCoverage, getStockStatus } from "../utils/schedule";
 import { MedicationAvatar } from "./MedicationAvatar";
 import classes from "./UserFilterModal.module.css";
 
@@ -117,7 +117,7 @@ export function UserFilterModal({
 				<ScrollArea.Autosize className={classes.list} mah={400} type="auto">
 					<Stack gap="xs">
 						{userMeds.map((med) => {
-							const medCoverage = coverage.all.find((c) => c.name === getMedDisplayName(med));
+							const medCoverage = findMedCoverage(coverage.all, med);
 							// Fallback: if no coverage data (e.g. obsolete med), compute basic status from total pills
 							const status = medCoverage
 								? getStockStatus(medCoverage.daysLeft, medCoverage.medsLeft, settings, med.packageType)

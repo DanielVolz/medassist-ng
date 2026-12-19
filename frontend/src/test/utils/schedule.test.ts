@@ -6,6 +6,7 @@ import {
 	calculateCoverage,
 	computeMissedPastDoseIds,
 	expandDoseIds,
+	findMedCoverage,
 	getReminderStatusText,
 	getStockStatus,
 	isDoseDismissed,
@@ -2544,5 +2545,35 @@ describe("weekday intake schedules", () => {
 			medsLeft: 9,
 			daysLeft: 21,
 		});
+	});
+});
+
+describe("findMedCoverage", () => {
+	const med = { id: 2, name: "Same Name", genericName: null } as Medication;
+	const entry = (overrides: Partial<Coverage>): Coverage => ({
+		name: "Same Name",
+		medsLeft: 0,
+		daysLeft: null,
+		depletionDate: null,
+		depletionTime: null,
+		nextDose: null,
+		...overrides,
+	});
+
+	it("prefers the medication ID over a duplicate display name", () => {
+		const result = findMedCoverage(
+			[entry({ medicationId: 1, medsLeft: 5 }), entry({ medicationId: 2, medsLeft: 9 })],
+			med
+		);
+
+		expect(result?.medsLeft).toBe(9);
+	});
+
+	it("falls back to the display name for entries without an ID", () => {
+		expect(findMedCoverage([entry({ medsLeft: 4 })], med)?.medsLeft).toBe(4);
+	});
+
+	it("does not match another medication's entry by name", () => {
+		expect(findMedCoverage([entry({ medicationId: 1 })], med)).toBeUndefined();
 	});
 });

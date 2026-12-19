@@ -53,7 +53,7 @@ import {
 } from "../utils";
 import { getIntakeFrequencyText, getMedicationIntakes } from "../utils/intake-schedule";
 import { getLiquidCountUnitLabel } from "../utils/intake-units";
-import { getStockStatus } from "../utils/schedule";
+import { findMedCoverage, getStockStatus } from "../utils/schedule";
 import { splitCurrentBlisterStock } from "../utils/stock";
 import { AsNeededIntakeHistory } from "./AsNeededIntakeHistory";
 import stepperClasses from "./FormNumberStepper.module.css";
@@ -291,6 +291,11 @@ export function MedDetailModal({
 		if (selectedMed.packageType === "injection") return value === 1 ? t("common.injection") : t("common.injections");
 		return value === 1 ? t("common.pill") : t("common.pills");
 	};
+	const getRefillQuantityLabel = () => {
+		if (selectedMed.packageType === "inhaler") return t("refill.puffsToAdd");
+		if (selectedMed.packageType === "injection") return t("refill.injectionsToAdd");
+		return t("refill.pillsToAdd");
+	};
 	const amountUnitLabel =
 		isLiquidContainerPackageType(selectedMed.packageType) || selectedMed.medicationForm === "liquid"
 			? t("form.packageAmountUnitMl")
@@ -300,7 +305,7 @@ export function MedDetailModal({
 	const hasRegularSchedule = scheduleIntakes.length > 0;
 	const hasAnyIntakeReminder = scheduleIntakes.some((intake) => intake.intakeRemindersEnabled === true);
 
-	const medCoverage = coverage.all.find((c) => c.name === getMedDisplayName(selectedMed));
+	const medCoverage = findMedCoverage(coverage.all, selectedMed);
 	const runsOutLabel = medCoverage
 		? formatDisplayDate(medCoverage.depletionTime ?? medCoverage.depletionDate, displayLocale, {
 				weekday: true,
@@ -321,9 +326,10 @@ export function MedDetailModal({
 	const currentFullBlisters = Math.max(0, stock.fullBlisters);
 	const currentPartialPills = Math.max(0, stock.openBlisterPills);
 	const currentLoosePills = Math.max(0, stock.loosePills);
+	// Loose blister pills are part of the stock, so they belong to the displayed total as well.
 	const stockDisplayTotal = isAmountBasedPackageType(selectedMed.packageType)
 		? stockDisplayCapacity
-		: Math.max(0, structuralMax);
+		: Math.max(0, structuralMax) + Math.max(0, selectedMed.looseTablets);
 	const packageCount = Math.max(1, Number(selectedMed.packCount) || 1);
 	const amountPerPackage = (() => {
 		const configured = Number(selectedMed.packageAmountValue ?? 0);
@@ -1349,7 +1355,7 @@ export function MedDetailModal({
 							</label>
 						) : (
 							<label>
-								{t("refill.pillsToAdd")}
+								{getRefillQuantityLabel()}
 								{renderRefillStepperInput({
 									value: refillLoose,
 									min: 0,

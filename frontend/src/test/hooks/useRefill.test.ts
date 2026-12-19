@@ -4,11 +4,20 @@ import { useModalHistory } from "../../hooks/useModalHistory";
 import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication } from "../../types";
 
+const feedbackMock = vi.hoisted(() => ({ showFeedback: vi.fn() }));
 const authFetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
 vi.mock("../../components/Auth", () => ({
 	useAuth: () => ({
 		authFetch: authFetchMock,
+	}),
+}));
+
+vi.mock("../../context/FeedbackContext", () => ({
+	useFeedback: () => ({
+		showFeedback: feedbackMock.showFeedback,
+		dismissFeedback: vi.fn(),
+		clearFeedback: vi.fn(),
 	}),
 }));
 
@@ -212,7 +221,6 @@ describe("useRefill", () => {
 				json: () => Promise.resolve([]),
 			});
 
-		const mockSetForm = vi.fn();
 		const mockLoadMeds = vi.fn();
 
 		const { result } = renderHook(() => useRefill());
@@ -223,7 +231,7 @@ describe("useRefill", () => {
 		});
 
 		await act(async () => {
-			await result.current.submitRefill(1, 1, mockSetForm, mockLoadMeds);
+			await result.current.submitRefill(1, mockLoadMeds);
 		});
 
 		expect(authFetchMock).toHaveBeenNthCalledWith(
@@ -235,7 +243,6 @@ describe("useRefill", () => {
 			})
 		);
 		expect(authFetchMock).toHaveBeenNthCalledWith(2, "/api/medications/1/refills");
-		expect(mockSetForm).toHaveBeenCalled();
 		expect(mockLoadMeds).toHaveBeenCalled();
 	});
 
@@ -253,7 +260,7 @@ describe("useRefill", () => {
 				else result.current.openEditStockModal(med, { all: [] });
 			});
 			await act(async () => {
-				if (kind === "refill") await result.current.submitRefill(1, null, vi.fn(), vi.fn());
+				if (kind === "refill") await result.current.submitRefill(1, vi.fn());
 				else await result.current.submitStockCorrection(1, med, vi.fn());
 			});
 			expect(result.current.showRefillModal).toBe(false);
@@ -266,6 +273,40 @@ describe("useRefill", () => {
 		}
 	);
 
+	it.each([
+		{ status: 409, message: "refill.errors.conflict" },
+		{ status: 400, message: "refill.errors.failed" },
+	])("keeps the refill modal open and reports a $status response", async ({ status, message }) => {
+		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status });
+		const mockLoadMeds = vi.fn();
+		const { result } = renderHook(() => useRefill());
+		act(() => {
+			result.current.openRefillModal();
+		});
+
+		await act(async () => {
+			await result.current.submitRefill(1, mockLoadMeds);
+		});
+
+		expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message, tone: "error" });
+		expect(result.current.showRefillModal).toBe(true);
+		expect(mockLoadMeds).not.toHaveBeenCalled();
+	});
+
+	it("reports a network failure while refilling", async () => {
+		(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
+		const { result } = renderHook(() => useRefill());
+		act(() => {
+			result.current.openRefillModal();
+		});
+
+		await act(async () => {
+			await result.current.submitRefill(1, vi.fn());
+		});
+
+		expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.failed", tone: "error" });
+	});
+
 	it("does not submit refill if both values are 0", async () => {
 		const { result } = renderHook(() => useRefill());
 
@@ -274,11 +315,10 @@ describe("useRefill", () => {
 			result.current.setRefillLoose(0);
 		});
 
-		const mockSetForm = vi.fn();
 		const mockLoadMeds = vi.fn();
 
 		await act(async () => {
-			await result.current.submitRefill(1, 1, mockSetForm, mockLoadMeds);
+			await result.current.submitRefill(1, mockLoadMeds);
 		});
 
 		expect(authFetchMock).not.toHaveBeenCalled();

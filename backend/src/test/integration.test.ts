@@ -346,6 +346,60 @@ describe("Integration Tests", () => {
 			expect(ids).toContain(`${medId}-0-${nov1}`);
 		});
 
+		it.each([
+			["a taken row over a skipped canonical row", "canonical", "taken", "skipped", "taken"],
+			["a taken row over a skipped legacy row", "legacy", "taken", "skipped", "taken"],
+			["a taken row at the target over a skipped migrating row", "canonical", "skipped", "taken", "taken"],
+		])(
+			"should keep one row without a unique-index error when the target dose ID already exists: %s",
+			async (_title, targetForm, migratingState, targetState, expectedState) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Collision Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+						},
+					});
+					const medId = createRes.json().id;
+					const insertRow = (doseId: string, state: string) =>
+						testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, ?, ?)",
+							args: [doseId, state === "skipped" ? 1 : 0, state === "skipped" ? 0 : 1_760_000_000],
+						});
+					const targetDoseId =
+						targetForm === "legacy"
+							? `${medId}-0-${new Date(2025, 9, 18).getTime()}`
+							: `${medId}-0-${Date.UTC(2025, 9, 18)}`;
+					await insertRow(`${medId}-0-${Date.UTC(2025, 9, 17)}`, migratingState);
+					await insertRow(targetDoseId, targetState);
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: { name: "Collision Med", blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }] },
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const rows = await testClient.execute({
+						sql: "SELECT dose_id, dismissed FROM dose_tracking WHERE dose_id LIKE ?",
+						args: [`${medId}-%`],
+					});
+					expect(rows.rows).toHaveLength(1);
+					expect(Number(rows.rows[0].dismissed)).toBe(expectedState === "skipped" ? 1 : 0);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
 		it("should migrate dose IDs with person suffix when schedule changes", async () => {
 			// Create weekly medication with takenBy person
 			const createRes = await app.inject({

@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { canonicalizeDoseDayKey, doseDayKeyToLocalDayStartMs, getDoseDayKeyMs } from "@medassist/shared";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
@@ -16,6 +16,7 @@ import {
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import { findDoseTrackingRows } from "../services/dose-tracking-service.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
@@ -1035,17 +1036,37 @@ export async function medicationRoutes(app: FastifyInstance) {
 						const prefix = `${idNum}-${idx}-`;
 						const dosesToMigrate = allDoses.filter((d) => d.doseId.startsWith(prefix));
 
-						for (const dose of dosesToMigrate) {
+						const migrations = dosesToMigrate.flatMap((dose) => {
 							const parts = dose.doseId.split("-");
-							if (parts.length >= 3) {
-								const oldTimestamp = canonicalizeDoseDayKey(parseInt(parts[2], 10));
-								const newTimestamp = oldToNewMap.get(oldTimestamp);
-								if (newTimestamp !== undefined) {
-									// Replace the timestamp in the dose ID, keeping any person suffix
-									const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
-									await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
+							if (parts.length < 3) return [];
+							const newTimestamp = oldToNewMap.get(canonicalizeDoseDayKey(parseInt(parts[2], 10)));
+							if (newTimestamp === undefined) return [];
+							// Replace the timestamp in the dose ID, keeping any person suffix
+							const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
+							return [{ dose, newDoseId }];
+						});
+						const movingRowIds = new Set(migrations.map(({ dose }) => dose.id));
+
+						for (const { dose, newDoseId } of migrations) {
+							// A row may already exist for the target dose (for example a legacy and a canonical row
+							// for the same day); the unique (user, dose ID) index allows only one. Keep the taken one.
+							const collidingRows = (await findDoseTrackingRows(userId, newDoseId)).filter(
+								(row) => !movingRowIds.has(row.id)
+							);
+							if (collidingRows.length > 0) {
+								const migratingRowWins = !dose.dismissed && collidingRows.every((row) => row.dismissed);
+								if (!migratingRowWins) {
+									await db.delete(doseTracking).where(eq(doseTracking.id, dose.id));
+									continue;
 								}
+								await db.delete(doseTracking).where(
+									inArray(
+										doseTracking.id,
+										collidingRows.map((row) => row.id)
+									)
+								);
 							}
+							await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
 						}
 					}
 				}

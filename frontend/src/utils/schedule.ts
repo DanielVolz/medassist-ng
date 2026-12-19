@@ -23,18 +23,6 @@ function normalizeIntakeUsageForStock(intake: Intake, med: Medication): number {
 	return convertLiquidUsageToMl(usage, intake.intakeUnit);
 }
 
-function createOccurrenceAtDate(date: Date, startDate: Date): number {
-	return new Date(
-		date.getFullYear(),
-		date.getMonth(),
-		date.getDate(),
-		startDate.getHours(),
-		startDate.getMinutes(),
-		startDate.getSeconds(),
-		startDate.getMilliseconds()
-	).getTime();
-}
-
 /**
  * Find the coverage entry of a medication. Names are not unique, so the medication ID wins when
  * the entries carry one.
@@ -194,20 +182,17 @@ export function calculateCoverage(
 				});
 
 				// Early intakes: count future doses already marked as taken.
-				// A dose belongs to the period after a correction when its scheduled occurrence follows the
-				// correction instant (like the backend), so a dose taken early on the correction day is
-				// neither dropped nor counted again once its occurrence passes. Doses are keyed by day, so the
-				// correction day itself stays eligible only while the intake's time of day on it follows the correction.
-				// The cutoff is the later of: last auto-consumed date or that correction-day boundary.
-				let stockCorrectionDayCutoff = 0;
-				if (stockCorrectionCutoff > 0) {
-					const correctionDayStart = new Date(stockCorrectionCutoff);
-					correctionDayStart.setHours(0, 0, 0, 0);
-					const occurrenceOnCorrectionDay = createOccurrenceAtDate(correctionDayStart, intakeStart);
-					const occurrenceFollowsCorrection = occurrenceOnCorrectionDay > stockCorrectionCutoff;
-					stockCorrectionDayCutoff = correctionDayStart.getTime() - (occurrenceFollowsCorrection ? 1 : 0);
-				}
-				const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDayCutoff);
+				// The cutoff is the later of: last auto-consumed date or stock correction date.
+				// This prevents double-counting (time-based + early-taken) and respects corrections.
+				const stockCorrectionDateOnly =
+					stockCorrectionCutoff > 0
+						? new Date(
+								new Date(stockCorrectionCutoff).getFullYear(),
+								new Date(stockCorrectionCutoff).getMonth(),
+								new Date(stockCorrectionCutoff).getDate()
+							).getTime()
+						: 0;
+				const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
 
 				let earlyTakenConsumed = 0;
 				for (const doseId of takenDoses) {

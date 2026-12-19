@@ -8,6 +8,8 @@ import {
 
 const doseIdPattern = /^(\d+)-(\d+)-(\d+)(?:-(.+))?$/;
 
+const DAY_MS = 86_400_000;
+
 export type ParsedDoseId = {
 	medicationId: number;
 	intakeIndex: number;
@@ -89,4 +91,35 @@ export function getDoseDayPosition(
 export function isFutureDoseDay(dose: ParsedDoseId, userTimezone: string, now: Date = new Date()): boolean {
 	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(dose, userTimezone, now);
 	return doseDayKeyMs > todayDayKeyMs;
+}
+
+export type DoseDateRange = {
+	startMs: number;
+	endMs: number;
+	/** First canonical day key whose midnight in the user's time zone is not before `startMs`. */
+	firstDayKeyMs: number;
+	/** Canonical day key after the last day whose midnight in the user's time zone is before `endMs`. */
+	endDayKeyMs: number;
+};
+
+/**
+ * Translates an instant range into canonical day keys. A dose belongs to the range when its calendar day
+ * starts inside `[startMs, endMs)` in the user's time zone, which keeps the first and last report day stable
+ * for time zones whose midnight differs from UTC midnight.
+ */
+export function buildDoseDateRange(startMs: number, endMs: number, userTimezone: string): DoseDateRange {
+	return {
+		startMs,
+		endMs,
+		firstDayKeyMs: getDoseDayKeyInTimezone(userTimezone, new Date(startMs - 1)) + DAY_MS,
+		endDayKeyMs: getDoseDayKeyInTimezone(userTimezone, new Date(endMs - 1)) + DAY_MS,
+	};
+}
+
+/** Canonical IDs are compared by day key; legacy IDs carry a local-midnight timestamp and keep the instant range. */
+export function isDoseWithinDateRange(dose: ParsedDoseId, range: DoseDateRange): boolean {
+	if (isCanonicalDoseDayKey(dose.dayKeyMs)) {
+		return dose.dayKeyMs >= range.firstDayKeyMs && dose.dayKeyMs < range.endDayKeyMs;
+	}
+	return dose.dayKeyMs >= range.startMs && dose.dayKeyMs < range.endMs;
 }

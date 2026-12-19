@@ -13,7 +13,9 @@ import { asNeededIntakeEvents, doseTracking, intakeJournal, medications, refillH
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
+import { loadUserTimezone } from "../services/dose-tracking-service.js";
 import type { AuthUser } from "../types/fastify.js";
+import { buildDoseDateRange, isDoseWithinDateRange, parseDoseId } from "../utils/dose-id.js";
 import {
 	applyOpenApiRouteStandards,
 	genericErrorSchema,
@@ -107,28 +109,6 @@ function getDoseTakenByPerson(doseId: string): string | null {
 	const match = trackedDoseIdPattern.exec(doseId);
 	const takenBy = match?.[4]?.trim();
 	return takenBy && takenBy.length > 0 ? takenBy : null;
-}
-
-function getDoseScheduledAtMs(doseId: string): number | null {
-	const match = trackedDoseIdPattern.exec(doseId);
-	if (!match) {
-		return null;
-	}
-
-	const scheduledAtMs = Number.parseInt(match[3], 10);
-	return Number.isNaN(scheduledAtMs) ? null : scheduledAtMs;
-}
-
-function isWithinDateRange(timestampMs: number | null, range: { startMs: number; endMs: number } | null): boolean {
-	if (!range) {
-		return true;
-	}
-
-	if (timestampMs === null) {
-		return false;
-	}
-
-	return timestampMs >= range.startMs && timestampMs < range.endMs;
 }
 
 type AsNeededStatus = "active" | "reversed";
@@ -272,10 +252,11 @@ export async function reportRoutes(app: FastifyInstance) {
 				: null;
 			const dateRange =
 				startDate && endDate
-					? {
-							startMs: new Date(startDate).getTime(),
-							endMs: new Date(endDate).getTime(),
-						}
+					? buildDoseDateRange(
+							new Date(startDate).getTime(),
+							new Date(endDate).getTime(),
+							await loadUserTimezone(userId)
+						)
 					: null;
 
 			// Verify all medications belong to this user
@@ -329,8 +310,9 @@ export async function reportRoutes(app: FastifyInstance) {
 				const medId = Number.parseInt(dose.doseId.split("-")[0], 10);
 				if (Number.isNaN(medId) || !medicationIds.includes(medId)) continue;
 				if (!matchesTakenByFilter(dose.doseId, normalizedTakenByFilter)) continue;
-				const scheduledAtMs = getDoseScheduledAtMs(dose.doseId);
-				if (!isWithinDateRange(scheduledAtMs, dateRange)) continue;
+				const parsedDose = parseDoseId(dose.doseId);
+				if (dateRange && (!parsedDose || !isDoseWithinDateRange(parsedDose, dateRange))) continue;
+				const scheduledAtMs = parsedDose?.timestampMs ?? null;
 				if (!dosesByMed.has(medId)) dosesByMed.set(medId, []);
 				filteredDoseTrackingIds.push(dose.id);
 				dosesByMed.get(medId)!.push({

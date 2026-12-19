@@ -1,6 +1,6 @@
 import { existsSync, unlinkSync } from "node:fs";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestApp, buildTestSessionCookie, closeTestApp, createTestUser } from "./setup.js";
 
 const { testClient, testDb, testDbPath, mockedEnv } = vi.hoisted(() => {
@@ -356,5 +356,106 @@ describe("Report route as-needed audit data", () => {
 				note: "Scheduled snapshot",
 			}),
 		]);
+	});
+
+	describe("Report route scheduled dose day range", () => {
+		let cookie: string;
+		let ownerId: number;
+		let medicationId: number;
+		const originalTimezone = process.env.TZ;
+
+		const canonicalDoseId = (day: number) => `${medicationId}-0-${Date.UTC(2026, 11, day)}`;
+		const legacyDoseId = (day: number) => `${medicationId}-0-${new Date(2026, 11, day).getTime()}`;
+
+		beforeEach(async () => {
+			ownerId = await createTestUser(testClient, { username: "report-day-range-owner" });
+			cookie = await buildTestSessionCookie(app, ownerId, "report-day-range-owner");
+			medicationId = await seedMedication(ownerId, "Range medication");
+		});
+
+		afterEach(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+
+		async function seedDoses(days: { day: number; doseId: string }[]) {
+			for (const { day, doseId } of days) {
+				await testClient.execute({
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, taken_at, dismissed) VALUES (?, ?, ?, 0)",
+					args: [ownerId, doseId, Math.floor(Date.UTC(2026, 11, day, 8) / 1000)],
+				});
+			}
+		}
+
+		const canonicalDays = (days: number[]) => days.map((day) => ({ day, doseId: canonicalDoseId(day) }));
+
+		/** Calendar days (December 2026) of the doses in the report, read from their recorded taken times. */
+		async function reportedDays(timezone: string, startDate: string, endDate: string): Promise<number[]> {
+			await testClient.execute({
+				sql: "INSERT INTO user_settings (user_id, timezone) VALUES (?, ?)",
+				args: [ownerId, timezone],
+			});
+			const response = await app.inject({
+				method: "POST",
+				url: "/medications/report-data",
+				headers: { cookie },
+				payload: { medicationIds: [medicationId], startDate, endDate },
+			});
+			expect(response.statusCode, response.body).toBe(200);
+			const report = response.json()[medicationId];
+			if (report.dosesTaken === 0) return [];
+			const first = new Date(report.firstDoseAt).getUTCDate();
+			const last = new Date(report.lastDoseAt).getUTCDate();
+			return report.dosesTaken === 1 ? [first] : [first, last];
+		}
+
+		it.each([
+			["America/New_York", "2026-12-19T05:00:00.000Z", "2026-12-21T05:00:00.000Z"],
+			["Pacific/Auckland", "2026-12-18T11:00:00.000Z", "2026-12-20T11:00:00.000Z"],
+			["Europe/Berlin", "2026-12-18T23:00:00.000Z", "2026-12-20T23:00:00.000Z"],
+			["UTC", "2026-12-19T00:00:00.000Z", "2026-12-21T00:00:00.000Z"],
+		])("reports exactly the selected calendar days for a user in %s", async (timezone, startDate, endDate) => {
+			await seedDoses(canonicalDays([18, 19, 20, 21]));
+
+			expect(await reportedDays(timezone, startDate, endDate)).toEqual([19, 20]);
+		});
+
+		it("keeps the first selected day for a user west of UTC on a UTC server", async () => {
+			await seedDoses(canonicalDays([19]));
+
+			const days = await reportedDays("America/New_York", "2026-12-19T05:00:00.000Z", "2026-12-20T05:00:00.000Z");
+
+			expect(days).toEqual([19]);
+		});
+
+		it("does not leak the day after the range for a user east of UTC", async () => {
+			await seedDoses(canonicalDays([20]));
+
+			const days = await reportedDays("Pacific/Auckland", "2026-12-18T11:00:00.000Z", "2026-12-19T11:00:00.000Z");
+
+			expect(days).toEqual([]);
+		});
+
+		it("includes days whose midnight lies inside a range that starts and ends mid-day", async () => {
+			await seedDoses(canonicalDays([19, 20, 21, 22]));
+
+			// 10:00 in New York on both boundaries: Dec 19 midnight is before the start, Dec 21 midnight before the end.
+			const days = await reportedDays("America/New_York", "2026-12-19T15:00:00.000Z", "2026-12-21T15:00:00.000Z");
+
+			expect(days).toEqual([20, 21]);
+		});
+
+		it("reports legacy and canonical rows of a non-UTC server in one range", async () => {
+			process.env.TZ = "Europe/Berlin";
+			await seedDoses([
+				{ day: 19, doseId: legacyDoseId(19) },
+				{ day: 20, doseId: canonicalDoseId(20) },
+				{ day: 21, doseId: legacyDoseId(21) },
+			]);
+
+			expect(await reportedDays("Europe/Berlin", "2026-12-18T23:00:00.000Z", "2026-12-20T23:00:00.000Z")).toEqual([
+				19, 20,
+			]);
+		});
 	});
 });

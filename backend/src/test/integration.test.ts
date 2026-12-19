@@ -567,6 +567,7 @@ describe("Integration Tests", () => {
 				everyWeek("2025-10-18T08:00:00"),
 				[17],
 				18,
+				[],
 			],
 			[
 				"a legacy anchor at the target",
@@ -575,11 +576,39 @@ describe("Integration Tests", () => {
 				everyWeek("2025-10-18T08:00:00"),
 				[17],
 				18,
+				[],
 			],
-			["a row whose own move was blocked by the anchor", "canonical", monWed, wedThu, [13, 15], 16],
+			["a row whose own move was blocked by the anchor", "canonical", monWed, wedThu, [13, 15], 16, []],
+			[
+				"a legacy and a canonical source row of one day with a canonical anchor",
+				"canonical",
+				everyWeek("2025-10-17T08:00:00"),
+				everyWeek("2025-10-18T08:00:00"),
+				[17],
+				18,
+				[17],
+			],
+			[
+				"a legacy and a canonical source row of one day with a legacy anchor",
+				"legacy",
+				everyWeek("2025-10-17T08:00:00"),
+				everyWeek("2025-10-18T08:00:00"),
+				[17],
+				18,
+				[17],
+			],
+			[
+				"duplicate source rows of a blocked row and of the row depending on it",
+				"canonical",
+				monWed,
+				wedThu,
+				[13, 15],
+				16,
+				[13, 15],
+			],
 		])(
 			"should keep every row when the migration target is reserved by an as-needed anchor: %s",
-			async (_title, anchorForm, oldIntake, newIntake, scheduledDays, anchorDay) => {
+			async (_title, anchorForm, oldIntake, newIntake, scheduledDays, anchorDay, legacyDuplicateDays) => {
 				const originalTimezone = process.env.TZ;
 				process.env.TZ = "Europe/Berlin";
 				try {
@@ -615,6 +644,13 @@ describe("Integration Tests", () => {
 					for (const day of scheduledDays) {
 						const doseId = canonicalDoseId(day);
 						expectedRows.push({ id: await insertRow(doseId, `note ${day}`), doseId, note: `note ${day}` });
+						if (!legacyDuplicateDays.includes(day)) continue;
+						const legacyId = legacyDoseId(day);
+						expectedRows.push({
+							id: await insertRow(legacyId, `legacy note ${day}`),
+							doseId: legacyId,
+							note: `legacy note ${day}`,
+						});
 					}
 					const anchorRowId = await insertRow(anchorDoseId, "anchor note");
 					expectedRows.push({ id: anchorRowId, doseId: anchorDoseId, note: "anchor note" });
@@ -650,6 +686,66 @@ describe("Integration Tests", () => {
 				}
 			}
 		);
+
+		it("should still deduplicate legacy and canonical source rows of a chain when no target is reserved", async () => {
+			const originalTimezone = process.env.TZ;
+			process.env.TZ = "Europe/Berlin";
+			try {
+				const createRes = await app.inject({
+					method: "POST",
+					url: "/medications",
+					payload: {
+						name: "Chain Duplicate Med",
+						packCount: 1,
+						blistersPerPack: 1,
+						pillsPerBlister: 10,
+						intakes: [monWed],
+					},
+				});
+				expect(createRes.statusCode, createRes.body).toBe(200);
+				const medId = createRes.json().id;
+				const insertRow = async (doseId: string, dismissed: number, note: string | null) => {
+					const inserted = await testClient.execute({
+						sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, ?, ?) RETURNING id",
+						args: [doseId, dismissed, dismissed ? 0 : 1_760_000_000],
+					});
+					if (note === null) return;
+					await testClient.execute({
+						sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, ?)",
+						args: [Number(inserted.rows[0].id), medId, note],
+					});
+				};
+				await insertRow(`${medId}-0-${Date.UTC(2025, 9, 13)}`, 0, null);
+				await insertRow(`${medId}-0-${new Date(2025, 9, 13).getTime()}`, 1, "monday note");
+				await insertRow(`${medId}-0-${Date.UTC(2025, 9, 15)}`, 1, null);
+				await insertRow(`${medId}-0-${new Date(2025, 9, 15).getTime()}`, 0, null);
+
+				const response = await app.inject({
+					method: "PUT",
+					url: `/medications/${medId}`,
+					payload: { name: "Chain Duplicate Med", intakes: [wedThu] },
+				});
+
+				expect(response.statusCode, response.body).toBe(200);
+				const rows = await testClient.execute({
+					sql: "SELECT d.dose_id, d.dismissed, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ? ORDER BY d.dose_id",
+					args: [`${medId}-%`],
+				});
+				expect(
+					rows.rows.map((row: { dose_id: string; dismissed: number; note: string | null }) => [
+						row.dose_id,
+						Number(row.dismissed),
+						row.note,
+					])
+				).toEqual([
+					[`${medId}-0-${Date.UTC(2025, 9, 15)}`, 0, "monday note"],
+					[`${medId}-0-${Date.UTC(2025, 9, 16)}`, 0, null],
+				]);
+			} finally {
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			}
+		});
 
 		it("should migrate chained dose IDs without a unique-index error when a target is itself moving", async () => {
 			// Mon/Wed -> Wed/Thu moves Monday 13 to Wednesday 15 and Wednesday 15 to Thursday 16.

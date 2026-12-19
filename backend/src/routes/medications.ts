@@ -57,18 +57,20 @@ import {
 
 const IMAGES_DIR = resolve(getDataDir(), "images");
 
-type DoseMigration = { dose: typeof doseTracking.$inferSelect; newDoseId: string };
+type DoseMigration = {
+	dose: typeof doseTracking.$inferSelect;
+	newDoseId: string;
+	/** Other rows of the same dose that move to the same target; removed only once the move is confirmed safe. */
+	duplicateRowIds: number[];
+};
 
 /**
  * Several rows of one dose (for example a legacy and a canonical row of the same day) can move to the same
- * target ID. Keeps one per target, preferring a taken row over a skipped one and the oldest row on ties.
- * `duplicateRowIdsByWinner` lists the rows to remove per retained row so their journal notes can move along.
+ * target ID. Keeps one migration per target, preferring a taken row over a skipped one and the oldest row on
+ * ties. The other rows of the target are listed on the winner so the caller can decide the whole group at once.
  */
-function splitDuplicateDoseMigrations(migrations: DoseMigration[]): {
-	toApply: DoseMigration[];
-	duplicateRowIdsByWinner: Map<number, number[]>;
-} {
-	const winnerByTarget = new Map<string, DoseMigration>();
+function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRowIds">>): DoseMigration[] {
+	const winnerByTarget = new Map<string, Omit<DoseMigration, "duplicateRowIds">>();
 	for (const migration of migrations) {
 		const winner = winnerByTarget.get(migration.newDoseId);
 		const migrationWins =
@@ -77,17 +79,12 @@ function splitDuplicateDoseMigrations(migrations: DoseMigration[]): {
 			(migration.dose.dismissed === winner.dose.dismissed && migration.dose.id < winner.dose.id);
 		if (migrationWins) winnerByTarget.set(migration.newDoseId, migration);
 	}
-	const toApply = [...winnerByTarget.values()];
-	const duplicateRowIdsByWinner = new Map<number, number[]>();
-	for (const migration of migrations) {
-		const winner = winnerByTarget.get(migration.newDoseId);
-		if (!winner || winner.dose.id === migration.dose.id) continue;
-		duplicateRowIdsByWinner.set(winner.dose.id, [
-			...(duplicateRowIdsByWinner.get(winner.dose.id) ?? []),
-			migration.dose.id,
-		]);
-	}
-	return { toApply, duplicateRowIdsByWinner };
+	return [...winnerByTarget.values()].map((winner) => ({
+		...winner,
+		duplicateRowIds: migrations
+			.filter((migration) => migration.newDoseId === winner.newDoseId && migration.dose.id !== winner.dose.id)
+			.map((migration) => migration.dose.id),
+	}));
 }
 
 // New intake schema with per-intake takenBy
@@ -1086,15 +1083,12 @@ export async function medicationRoutes(app: FastifyInstance) {
 							const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
 							return [{ dose, newDoseId }];
 						});
-						const { toApply, duplicateRowIdsByWinner } = splitDuplicateDoseMigrations(migrations);
-						for (const [keepRowId, removeRowIds] of duplicateRowIdsByWinner) {
-							await removeDuplicateDoseRows({ userId, keepRowId, removeRowIds });
-						}
+						const toApply = groupDoseMigrations(migrations);
 
 						// A row may only move once the row sitting at its target has moved on (shifted schedules
 						// produce chains), otherwise the unique (user, dose ID) index rejects the rename.
 						const pendingByDoseId = new Map(toApply.map((migration) => [migration.dose.doseId, migration]));
-						const applyMigration = async ({ dose, newDoseId }: DoseMigration): Promise<void> => {
+						const applyMigration = async ({ dose, newDoseId, duplicateRowIds }: DoseMigration): Promise<void> => {
 							pendingByDoseId.delete(dose.doseId);
 							for (const targetForm of getDoseIdLookupForms(newDoseId)) {
 								const blockingMigration = pendingByDoseId.get(targetForm);
@@ -1103,17 +1097,21 @@ export async function medicationRoutes(app: FastifyInstance) {
 
 							// An as-needed anchor reserves its ID forms for an unrelated event, and a row that could not move
 							// still sits at its old ID. Merging with either would delete one dose or attach its journal to
-							// the wrong event, so leave this row where it is and keep both.
+							// the wrong event, so leave the whole group (the row and its duplicates) where it is and keep
+							// every row. Nothing is deleted before this decision.
 							const collidingRows = await findDoseTrackingRows(userId, newDoseId);
 							const blockedByUnmovedRow = collidingRows.some((row) => unmovedRowIds.has(row.id));
 							if (blockedByUnmovedRow || (await hasAsNeededAnchorForDoses(userId, [newDoseId]))) {
 								unmovedRowIds.add(dose.id);
+								for (const duplicateRowId of duplicateRowIds) unmovedRowIds.add(duplicateRowId);
 								req.log.warn(
 									{ userId, medicationId: idNum, intakeIndex: idx, doseTrackingId: dose.id },
 									"[Medications] Skipped dose ID migration: target day is reserved by an as-needed intake or an unmoved dose; both rows kept"
 								);
 								return;
 							}
+
+							await removeDuplicateDoseRows({ userId, keepRowId: dose.id, removeRowIds: duplicateRowIds });
 
 							// A row may already exist for the target dose (for example a legacy and a canonical row
 							// for the same day); the unique (user, dose ID) index allows only one. Keep the taken one.

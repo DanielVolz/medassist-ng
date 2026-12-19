@@ -13,7 +13,7 @@ import {
 	isAsNeededAnchorDoseId,
 } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "../services/current-stock.js";
-import { markDoseSkippedForUser, markDoseTakenForUser } from "../services/dose-tracking-service.js";
+import { loadUserTimezone, markDoseSkippedForUser, markDoseTakenForUser } from "../services/dose-tracking-service.js";
 import {
 	getIntakeJournalForDoseEvent,
 	resolveTrackedDoseEventForUser,
@@ -21,7 +21,7 @@ import {
 } from "../services/intake-journal-service.js";
 import { getActiveShareToken, shareTokenRateLimitKey } from "../services/share-token-service.js";
 import type { AuthUser } from "../types/fastify.js";
-import { type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
+import { getDoseDayPosition, isFutureDoseDay, type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
 import { toLocalDateTimeOffsetString } from "../utils/local-date-time.js";
 import {
 	applyOpenApiRouteStandards,
@@ -36,6 +36,8 @@ import {
 	parseLocalDateTime,
 	personTakesMedication,
 } from "../utils/scheduler-utils.js";
+
+const DAY_MS = 86_400_000;
 
 // =============================================================================
 // Validation Schemas
@@ -195,14 +197,15 @@ async function loadShareVisibleMedicationMap(
 function validateShareDoseIdWithMedicationMap(
 	share: typeof shareTokens.$inferSelect,
 	doseId: string,
-	medicationById: Map<number, MedicationRow>
+	medicationById: Map<number, MedicationRow>,
+	ownerTimezone: string
 ): boolean {
 	const parsedDose = parseDoseId(doseId);
 	if (!parsedDose) {
 		return false;
 	}
 
-	if (!isDoseInsideShareScheduleWindow(share, parsedDose)) {
+	if (!isDoseInsideShareScheduleWindow(share, parsedDose, ownerTimezone)) {
 		return false;
 	}
 
@@ -238,7 +241,7 @@ function validateShareDoseIdWithMedicationMap(
 async function validateShareDoseId(share: typeof shareTokens.$inferSelect, doseId: string): Promise<boolean> {
 	if (await isAsNeededAnchorDoseId(db, share.userId, doseId)) return false;
 	const medicationById = await loadShareVisibleMedicationMap(share);
-	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById);
+	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById, await loadUserTimezone(share.userId));
 }
 
 function hasShareWriteAccess(share: typeof shareTokens.$inferSelect): boolean {
@@ -259,26 +262,17 @@ function logShareDoseDebug(
 	);
 }
 
-function getLocalDayStartMs(value: Date | number): number {
-	const date = typeof value === "number" ? new Date(value) : new Date(value.getTime());
-	date.setHours(0, 0, 0, 0);
-	return date.getTime();
-}
-
-function isDoseInsideShareScheduleWindow(share: typeof shareTokens.$inferSelect, parsedDose: ParsedDoseId): boolean {
+function isDoseInsideShareScheduleWindow(
+	share: typeof shareTokens.$inferSelect,
+	parsedDose: ParsedDoseId,
+	ownerTimezone: string
+): boolean {
 	const scheduleDays = Math.max(1, share.scheduleDays ?? 30);
-	const todayStart = getLocalDayStartMs(new Date());
-	const earliestVisible = new Date(todayStart);
-	earliestVisible.setDate(earliestVisible.getDate() - (scheduleDays - 1));
-	const latestVisibleExclusive = new Date(todayStart);
-	latestVisibleExclusive.setDate(latestVisibleExclusive.getDate() + scheduleDays);
-	const doseDayStart = getLocalDayStartMs(parsedDose.timestampMs);
+	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(parsedDose, ownerTimezone);
+	const earliestVisible = todayDayKeyMs - (scheduleDays - 1) * DAY_MS;
+	const latestVisibleExclusive = todayDayKeyMs + scheduleDays * DAY_MS;
 
-	return doseDayStart >= earliestVisible.getTime() && doseDayStart < latestVisibleExclusive.getTime();
-}
-
-function isFutureDoseDay(parsedDose: ParsedDoseId): boolean {
-	return getLocalDayStartMs(parsedDose.timestampMs) > getLocalDayStartMs(new Date());
+	return doseDayKeyMs >= earliestVisible && doseDayKeyMs < latestVisibleExclusive;
 }
 
 function getExpectedShareMarkedBy(share: typeof shareTokens.$inferSelect, parsedDose: ParsedDoseId): string {
@@ -605,7 +599,7 @@ export async function doseRoutes(app: FastifyInstance) {
 
 			const { doseId } = parsed.data;
 			const parsedDose = parseDoseId(doseId);
-			if (parsedDose && isFutureDoseDay(parsedDose)) {
+			if (parsedDose && isFutureDoseDay(parsedDose, await loadUserTimezone(userId))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped",
 					code: "FUTURE_DOSE",
@@ -706,9 +700,10 @@ export async function doseRoutes(app: FastifyInstance) {
 			if ((await getAsNeededAnchorDoseIds(db, userId, doseIds)).size > 0) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
+			const userTimezone = await loadUserTimezone(userId);
 			const hasFutureDose = doseIds.some((doseId) => {
 				const parsedDose = parseDoseId(doseId);
-				return parsedDose ? isFutureDoseDay(parsedDose) : false;
+				return parsedDose ? isFutureDoseDay(parsedDose, userTimezone) : false;
 			});
 			if (hasFutureDose) {
 				return reply.status(409).send({
@@ -827,8 +822,9 @@ export async function doseRoutes(app: FastifyInstance) {
 					.where(and(eq(doseTracking.userId, share.userId), medicationDoseFilter));
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
+			const ownerTimezone = await loadUserTimezone(share.userId);
 			const visibleDoses = scheduledDoses.filter((dose) =>
-				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById)
+				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, ownerTimezone)
 			);
 
 			const journalDoseTrackingIds = new Set<number>();
@@ -1127,7 +1123,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose)) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, await loadUserTimezone(share.userId))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped via share link",
 					code: "FUTURE_DOSE",
@@ -1322,7 +1318,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose)) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, await loadUserTimezone(share.userId))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be marked as taken via share link",
 					code: "FUTURE_DOSE",

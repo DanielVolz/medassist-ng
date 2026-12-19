@@ -32,6 +32,11 @@ export function getDoseDayKeyMs(date: Date): number {
 	return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
+/** True for UTC-midnight day keys; legacy keys are local-midnight timestamps and are not multiples of a day. */
+export function isCanonicalDoseDayKey(dayKeyMs: number): boolean {
+	return dayKeyMs % DAY_MS === 0;
+}
+
 function getLocalDayStartMs(date: Date): number {
 	return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
@@ -42,7 +47,7 @@ function getLocalDayStartMs(date: Date): number {
  */
 export function doseDayKeyToLocalDayStartMs(dayKeyMs: number): number {
 	const date = new Date(dayKeyMs);
-	if (dayKeyMs % DAY_MS === 0) {
+	if (isCanonicalDoseDayKey(dayKeyMs)) {
 		return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()).getTime();
 	}
 	return getLocalDayStartMs(date);
@@ -53,7 +58,7 @@ export function doseDayKeyToLocalDayStartMs(dayKeyMs: number): number {
  * Keys that are already canonical, or were created in another time zone, are returned unchanged.
  */
 export function canonicalizeDoseDayKey(dayKeyMs: number): number {
-	if (dayKeyMs % DAY_MS === 0) return dayKeyMs;
+	if (isCanonicalDoseDayKey(dayKeyMs)) return dayKeyMs;
 	const date = new Date(dayKeyMs);
 	if (getLocalDayStartMs(date) !== dayKeyMs) return dayKeyMs;
 	return getDoseDayKeyMs(date);

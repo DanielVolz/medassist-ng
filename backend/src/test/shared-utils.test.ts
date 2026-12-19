@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getDeliveryError } from "../services/notifications/delivery-result.js";
 import { normalizeDateTime } from "../utils/date-time.js";
-import { buildDoseId, parseDoseId } from "../utils/dose-id.js";
+import { buildDoseId, getDoseDayKeyInTimezone, isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
 import { escapeHtml, toHtmlText } from "../utils/html.js";
 
 describe("shared backend utility regressions", () => {
@@ -47,6 +47,56 @@ describe("shared backend utility regressions", () => {
 			}
 		}
 	);
+
+	it("reads the calendar day of an instant in the requested time zone as a UTC day key", () => {
+		const instant = new Date("2026-12-19T20:00:00.000Z");
+
+		expect(getDoseDayKeyInTimezone("Pacific/Auckland", instant)).toBe(Date.UTC(2026, 11, 20));
+		expect(getDoseDayKeyInTimezone("UTC", instant)).toBe(Date.UTC(2026, 11, 19));
+		expect(getDoseDayKeyInTimezone("Pacific/Honolulu", instant)).toBe(Date.UTC(2026, 11, 19));
+	});
+
+	it.each([
+		["UTC", "Pacific/Auckland", "2026-12-19T20:00:00.000Z", 20, false],
+		["UTC", "Pacific/Auckland", "2026-12-19T20:00:00.000Z", 21, true],
+		["UTC", "Pacific/Honolulu", "2026-12-20T05:00:00.000Z", 20, true],
+		["UTC", "Pacific/Honolulu", "2026-12-20T05:00:00.000Z", 19, false],
+		["America/New_York", "Pacific/Auckland", "2026-12-19T20:00:00.000Z", 20, false],
+		["Europe/Berlin", "Europe/Berlin", "2026-12-19T23:30:00.000Z", 20, false],
+		["Europe/Berlin", "Europe/Berlin", "2026-12-19T23:30:00.000Z", 21, true],
+	])(
+		"compares canonical day keys with the user's calendar day (server %s, user %s, now %s, day %i)",
+		(serverTimezone, userTimezone, now, day, expected) => {
+			const originalTimezone = process.env.TZ;
+			process.env.TZ = serverTimezone;
+			try {
+				const dose = parseDoseId(`7-0-${Date.UTC(2026, 11, day)}`);
+				if (!dose) throw new Error("expected a valid dose ID");
+
+				expect(isFutureDoseDay(dose, userTimezone, new Date(now))).toBe(expected);
+			} finally {
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			}
+		}
+	);
+
+	it("keeps legacy day keys on the server calendar day", () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const now = new Date("2026-12-19T23:30:00.000Z");
+			const today = parseDoseId(`7-0-${new Date(2026, 11, 20).getTime()}`);
+			const tomorrow = parseDoseId(`7-0-${new Date(2026, 11, 21).getTime()}`);
+			if (!today || !tomorrow) throw new Error("expected valid dose IDs");
+
+			expect(isFutureDoseDay(today, "Pacific/Honolulu", now)).toBe(false);
+			expect(isFutureDoseDay(tomorrow, "Pacific/Honolulu", now)).toBe(true);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
 
 	it("rejects malformed dose IDs before stock or export logic consumes them", () => {
 		expect(parseDoseId("")).toBeNull();

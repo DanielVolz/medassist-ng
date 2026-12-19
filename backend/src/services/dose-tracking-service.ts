@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { doseTracking, medications, userSettings } from "../db/schema.js";
-import { parseDoseId } from "../utils/dose-id.js";
-import { normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
+import { isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
+import { getEffectiveTimezone, normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import {
 	filterScheduledDoseRows,
 	getActiveAsNeededStockEffectMilli,
@@ -36,16 +36,6 @@ function hasRealTakenTimestamp(takenAt: Date | null): boolean {
 	return takenAt instanceof Date && takenAt.getTime() > 0;
 }
 
-function getLocalDayStartMs(value: Date | number): number {
-	const date = typeof value === "number" ? new Date(value) : new Date(value.getTime());
-	date.setHours(0, 0, 0, 0);
-	return date.getTime();
-}
-
-function isFutureDoseDay(timestampMs: number): boolean {
-	return getLocalDayStartMs(timestampMs) > getLocalDayStartMs(new Date());
-}
-
 function isDoseTrackingUniqueConflict(error: unknown): boolean {
 	let current: unknown = error;
 	const messages: string[] = [];
@@ -55,6 +45,15 @@ function isDoseTrackingUniqueConflict(error: unknown): boolean {
 	}
 	const message = messages.join("\n").toLowerCase();
 	return message.includes("unique") && message.includes("dose_tracking");
+}
+
+/** The user's configured time zone, which decides which calendar day a dose ID refers to as "today". */
+export async function loadUserTimezone(userId: number): Promise<string> {
+	const [settings] = await db
+		.select({ timezone: userSettings.timezone })
+		.from(userSettings)
+		.where(eq(userSettings.userId, userId));
+	return getEffectiveTimezone(settings?.timezone);
 }
 
 async function findDoseTrackingRow(
@@ -139,7 +138,7 @@ export async function markDoseTakenForUser(input: {
 		};
 	}
 
-	if (isFutureDoseDay(parsedDose.timestampMs)) {
+	if (isFutureDoseDay(parsedDose, await loadUserTimezone(input.userId))) {
 		return {
 			success: false,
 			code: "FUTURE_DOSE",

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { canonicalizeDoseDayKey, canonicalizeDoseId, doseDayKeyToLocalDayStartMs, getDoseDayKeyMs } from "./dose-id.js";
+import {
+	canonicalizeDoseDayKey,
+	canonicalizeDoseId,
+	doseDayKeyToLocalDayStartMs,
+	getDoseDayKeyMs,
+	isCanonicalDoseDayKey,
+} from "./dose-id.js";
 
 const originalTimezone = process.env.TZ;
 const timezones = ["Europe/Berlin", "America/New_York", "Asia/Tokyo", "Pacific/Auckland", "Pacific/Honolulu", "UTC"];
@@ -74,6 +80,13 @@ describe("dose day keys", () => {
 			expect(canonicalizeDoseId(`7-1-${legacy}-Anna-Maria`)).toBe(`7-1-${canonical}-Anna-Maria`);
 			expect(canonicalizeDoseId(`7-0-${canonical}`)).toBe(`7-0-${canonical}`);
 			expect(canonicalizeDoseId("as-needed-anchor")).toBe("as-needed-anchor");
+		});
+	});
+
+	it("tells canonical day keys from legacy local-midnight keys", () => {
+		withTimezone("America/New_York", () => {
+			expect(isCanonicalDoseDayKey(Date.UTC(2026, 11, 19))).toBe(true);
+			expect(isCanonicalDoseDayKey(new Date(2026, 11, 19).getTime())).toBe(false);
 		});
 	});
 });

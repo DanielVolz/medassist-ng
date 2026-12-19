@@ -1,4 +1,4 @@
-import { doseDayKeyToLocalDayStartMs } from "@medassist/shared";
+import { doseDayKeyToLocalDayStartMs, getDoseDayKeyMs, isCanonicalDoseDayKey } from "@medassist/shared";
 
 const doseIdPattern = /^(\d+)-(\d+)-(\d+)(?:-(.+))?$/;
 
@@ -46,4 +46,30 @@ export function buildDoseId(
 ): string {
 	const base = `${medicationId}-${intakeIndex}-${dayKeyMs}`;
 	return personSuffix ? `${base}-${personSuffix}` : base;
+}
+
+/** Day key (UTC midnight) of the calendar date that `now` shows in the given IANA time zone. */
+export function getDoseDayKeyInTimezone(timezone: string, now: Date = new Date()): number {
+	const [year, month, day] = now.toLocaleDateString("en-CA", { timeZone: timezone }).split("-").map(Number);
+	return Date.UTC(year, month - 1, day);
+}
+
+/**
+ * The dose's calendar day and "today" as comparable day keys. Canonical IDs carry the user's calendar day, so
+ * today is read in the user's time zone. Legacy IDs carry the server's calendar day and keep that reference.
+ */
+export function getDoseDayPosition(
+	dose: ParsedDoseId,
+	userTimezone: string,
+	now: Date = new Date()
+): { doseDayKeyMs: number; todayDayKeyMs: number } {
+	const todayDayKeyMs = isCanonicalDoseDayKey(dose.dayKeyMs)
+		? getDoseDayKeyInTimezone(userTimezone, now)
+		: getDoseDayKeyMs(now);
+	return { doseDayKeyMs: getDoseDayKeyMs(new Date(dose.timestampMs)), todayDayKeyMs };
+}
+
+export function isFutureDoseDay(dose: ParsedDoseId, userTimezone: string, now: Date = new Date()): boolean {
+	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(dose, userTimezone, now);
+	return doseDayKeyMs > todayDayKeyMs;
 }

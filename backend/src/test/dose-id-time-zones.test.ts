@@ -1,0 +1,245 @@
+import type { FastifyInstance } from "fastify";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildTestApp, closeTestApp, createTestShareToken } from "./setup.js";
+
+const { testClient, testDb, mockedEnv } = vi.hoisted(() => {
+	const { createClient } = require("@libsql/client");
+	const { drizzle } = require("drizzle-orm/libsql");
+	const client = createClient({ url: ":memory:" });
+
+	return {
+		testClient: client,
+		testDb: drizzle(client),
+		mockedEnv: {
+			AUTH_ENABLED: false,
+			REGISTRATION_ENABLED: true,
+			FORM_LOGIN_ENABLED: true,
+			OIDC_ENABLED: false,
+			OIDC_PROVIDER_NAME: "SSO",
+			NODE_ENV: "test",
+			LOG_LEVEL: "silent",
+			SENSITIVE_LOGGING_ENABLED: false,
+			PORT: 3000,
+			CORS_ORIGINS: "*",
+			JWT_SECRET: "test-jwt-secret",
+			REFRESH_SECRET: "test-refresh-secret",
+			COOKIE_SECRET: "test-cookie-secret",
+			ACCESS_TOKEN_TTL_MINUTES: 15,
+			REFRESH_TOKEN_TTL_DAYS: 7,
+			SHARE_TOKEN_TTL_DAYS: 90,
+			OPENAPI_DOCS_ENABLED: false,
+		},
+	};
+});
+
+vi.mock("../db/client.js", () => ({
+	db: testDb,
+	migrationsReady: Promise.resolve(),
+}));
+vi.mock("../plugins/env.js", () => ({ env: mockedEnv }));
+vi.mock("../plugins/auth.js", () => ({
+	requireAuth: async () => {},
+	getAnonymousUserId: () => 1,
+}));
+
+const { doseRoutes } = await import("../routes/doses.js");
+
+const USER_ID = 1;
+const SHARE_TOKEN = "aaaaaaaaaaaaaaaa";
+const MEDICATION_ID = 7;
+
+const canonicalDoseId = (day: number) => `${MEDICATION_ID}-0-${Date.UTC(2026, 11, day)}-Daniel`;
+// Evaluated after the server time zone is set: the local-midnight form older versions wrote.
+const legacyDoseId = (day: number) => `${MEDICATION_ID}-0-${new Date(2026, 11, day).getTime()}-Daniel`;
+
+const originalTimezone = process.env.TZ;
+
+function setClock(serverTimezone: string, now: string) {
+	process.env.TZ = serverTimezone;
+	vi.setSystemTime(new Date(now));
+}
+
+async function insertUserSettings(timezone: string) {
+	await testClient.execute({
+		sql: "INSERT INTO user_settings (user_id, timezone) VALUES (?, ?)",
+		args: [USER_ID, timezone],
+	});
+}
+
+async function insertMedication() {
+	const start = "2026-12-01T08:00:00.000";
+	await testClient.execute({
+		sql: `INSERT INTO medications (
+			id, user_id, name, taken_by_json, medication_form, package_type,
+			pack_count, blisters_per_pack, pills_per_blister, loose_tablets, stock_adjustment,
+			usage_json, every_json, start_json, intakes_json, intake_reminders_enabled
+		) VALUES (?, ?, 'Zone Med', '["Daniel"]', 'tablet', 'blister', 5, 1, 10, 10, 0, '[1]', '[1]', ?, ?, 0)`,
+		args: [
+			MEDICATION_ID,
+			USER_ID,
+			JSON.stringify([start]),
+			JSON.stringify([{ usage: 1, every: 1, start, takenBy: "Daniel", intakeRemindersEnabled: false }]),
+		],
+	});
+}
+
+async function insertDose(doseId: string, state: "taken" | "skipped", markedBy: string | null = null) {
+	await testClient.execute({
+		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (?, ?, ?, ?, 'manual', ?)",
+		args: [USER_ID, doseId, state === "skipped" ? 1 : 0, state === "skipped" ? 0 : 1_700_000_000, markedBy],
+	});
+}
+
+async function readDoseRows() {
+	const result = await testClient.execute({
+		sql: "SELECT dose_id, dismissed FROM dose_tracking WHERE user_id = ? ORDER BY dose_id ASC",
+		args: [USER_ID],
+	});
+	return result.rows.map((row: { dose_id: unknown; dismissed: unknown }) => ({
+		doseId: String(row.dose_id),
+		dismissed: Number(row.dismissed) === 1,
+	}));
+}
+
+describe("time zone independent dose IDs", () => {
+	let app: FastifyInstance;
+
+	beforeAll(async () => {
+		const context = await buildTestApp({ client: testClient });
+		app = context.app;
+		await app.register(doseRoutes);
+		await app.ready();
+	});
+
+	afterAll(async () => {
+		await closeTestApp({ app, db: testDb, client: testClient });
+	});
+
+	beforeEach(async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		for (const table of [
+			"intake_journal",
+			"as_needed_intake_events",
+			"dose_tracking",
+			"share_tokens",
+			"medications",
+			"user_settings",
+			"users",
+		]) {
+			await testClient.execute(`DELETE FROM ${table}`);
+		}
+		await testClient.execute(
+			"INSERT INTO users (id, username, auth_provider, is_active) VALUES (1, 'owner', 'local', 1)"
+		);
+		await insertMedication();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		if (originalTimezone === undefined) delete process.env.TZ;
+		else process.env.TZ = originalTimezone;
+	});
+
+	describe("future dose guard", () => {
+		const mutationRoutes = [
+			{ name: "owner take", url: "/doses/taken", body: (doseId: string) => ({ doseId }) },
+			{ name: "owner skip", url: "/doses/skip", body: (doseId: string) => ({ doseId }) },
+			{ name: "owner dismiss", url: "/doses/dismiss", body: (doseId: string) => ({ doseIds: [doseId] }) },
+			{ name: "share take", url: `/share/${SHARE_TOKEN}/doses`, body: (doseId: string) => ({ doseId }) },
+			{ name: "share skip", url: `/share/${SHARE_TOKEN}/doses/skip`, body: (doseId: string) => ({ doseId }) },
+		];
+
+		async function post(route: (typeof mutationRoutes)[number], doseId: string) {
+			return app.inject({ method: "POST", url: route.url, payload: route.body(doseId) });
+		}
+
+		beforeEach(async () => {
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+		});
+
+		it.each(mutationRoutes)(
+			"$name accepts the user's today when the server is still on the previous calendar day",
+			async (route) => {
+				// Auckland 2026-12-20 09:00 is 2026-12-19 20:00Z: the UTC server date is one day behind the user.
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+				await insertUserSettings("Pacific/Auckland");
+
+				const response = await post(route, canonicalDoseId(20));
+
+				expect(response.statusCode, response.body).toBe(200);
+			}
+		);
+
+		it.each(mutationRoutes)("$name rejects the day after the user's today", async (route) => {
+			setClock("UTC", "2026-12-19T20:00:00.000Z");
+			await insertUserSettings("Pacific/Auckland");
+
+			const response = await post(route, canonicalDoseId(21));
+
+			expect(response.statusCode).toBe(409);
+			expect(response.json()).toMatchObject({ code: "FUTURE_DOSE" });
+			expect(await readDoseRows()).toEqual([]);
+		});
+
+		it.each(mutationRoutes)(
+			"$name rejects a day that is only today on the server (user west of UTC)",
+			async (route) => {
+				// Honolulu is still on 2026-12-19 at 2026-12-20 05:00Z, while the UTC server already shows 2026-12-20.
+				setClock("UTC", "2026-12-20T05:00:00.000Z");
+				await insertUserSettings("Pacific/Honolulu");
+
+				const future = await post(route, canonicalDoseId(20));
+				const today = await post(route, canonicalDoseId(19));
+
+				expect(future.statusCode).toBe(409);
+				expect(future.json()).toMatchObject({ code: "FUTURE_DOSE" });
+				expect(today.statusCode, today.body).toBe(200);
+			}
+		);
+
+		it("accepts the user's today on a server west of the user's time zone", async () => {
+			setClock("America/New_York", "2026-12-19T20:00:00.000Z");
+			await insertUserSettings("Pacific/Auckland");
+
+			const response = await post(mutationRoutes[0], canonicalDoseId(20));
+
+			expect(response.statusCode, response.body).toBe(200);
+		});
+
+		it("uses the server time zone when the user has no time zone setting", async () => {
+			setClock("Europe/Berlin", "2026-12-19T23:30:00.000Z");
+
+			const today = await post(mutationRoutes[0], canonicalDoseId(20));
+			const future = await post(mutationRoutes[0], canonicalDoseId(21));
+
+			expect(today.statusCode, today.body).toBe(200);
+			expect(future.statusCode).toBe(409);
+		});
+
+		it("keeps judging legacy IDs by the server calendar day", async () => {
+			setClock("Europe/Berlin", "2026-12-19T23:30:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+
+			const today = await post(mutationRoutes[0], legacyDoseId(20));
+			const future = await post(mutationRoutes[0], legacyDoseId(21));
+
+			expect(today.statusCode, today.body).toBe(200);
+			expect(future.statusCode).toBe(409);
+		});
+
+		it("evaluates the share schedule window on the owner's calendar day", async () => {
+			await testClient.execute("UPDATE share_tokens SET schedule_days = 1");
+			setClock("UTC", "2026-12-19T20:00:00.000Z");
+			await insertUserSettings("Pacific/Auckland");
+			await insertDose(canonicalDoseId(20), "taken", "Daniel");
+
+			const insideWindow = await post(mutationRoutes[3], canonicalDoseId(20));
+			const outsideWindow = await post(mutationRoutes[3], canonicalDoseId(19));
+			const listed = await app.inject({ method: "GET", url: `/share/${SHARE_TOKEN}/doses` });
+
+			expect(insideWindow.statusCode, insideWindow.body).toBe(200);
+			expect(outsideWindow.statusCode).toBe(400);
+			expect(listed.json().doses.map((dose: { doseId: string }) => dose.doseId)).toEqual([canonicalDoseId(20)]);
+		});
+	});
+});

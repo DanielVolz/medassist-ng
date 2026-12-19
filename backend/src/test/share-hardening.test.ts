@@ -284,8 +284,8 @@ describe("share link hardening", () => {
 	it("scopes public share schedule and overview data to the selected person", async () => {
 		const start = buildLocalDoseStart();
 		await testClient.execute({
-			sql: `INSERT INTO user_settings (user_id, share_medication_overview, low_stock_days)
-			      VALUES (1, 1, 30)`,
+			sql: `INSERT INTO user_settings (user_id, share_medication_overview, low_stock_days, stock_calculation_mode)
+			      VALUES (1, 1, 30, 'manual')`,
 		});
 		await testClient.execute({
 			sql: `INSERT INTO medications (
@@ -319,6 +319,8 @@ describe("share link hardening", () => {
 		expect(schedule.medications[0].blisters.map((blister: { usage: number }) => blister.usage)).toEqual([1, 3]);
 		// 10 sealed + 10 loose pills at 4 pills per day for Alice
 		expect(schedule.medicationOverview[0].daysLeft).toBe(5);
+		expect(schedule.medicationOverview[0].currentStock).toBe(20);
+		expect(schedule.medications[0].currentStock).toBe(schedule.medicationOverview[0].currentStock);
 
 		const overviewResponse = await app.inject({ method: "GET", url: "/share/abcdef0123456789/overview" });
 		expect(overviewResponse.statusCode, overviewResponse.body).toBe(200);
@@ -329,7 +331,10 @@ describe("share link hardening", () => {
 	});
 
 	it("reduces shared overview stock by the aggregate without disclosing the event or anchor", async () => {
-		await testClient.execute("INSERT INTO user_settings (user_id, share_medication_overview) VALUES (1, 1)");
+		// Manual mode keeps the owner's stock independent of the wall-clock time of the scheduled 08:00 occurrence.
+		await testClient.execute(
+			"INSERT INTO user_settings (user_id, share_medication_overview, stock_calculation_mode) VALUES (1, 1, 'manual')"
+		);
 		const medicationId = await insertMedication();
 		await insertActiveEffect(medicationId, 1500);
 		await insertShareToken({ token: "abcdef0123456789" });

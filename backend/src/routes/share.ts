@@ -385,6 +385,7 @@ export async function shareRoutes(app: FastifyInstance) {
 						medications: meds,
 						doses: scheduledDoses,
 						thresholdDays: settings?.lowStockDays ?? 30,
+						stockCalculationMode,
 						shareTakenBy: share.takenBy,
 						asNeededStockEffectsMilli,
 					})
@@ -484,6 +485,7 @@ export async function shareRoutes(app: FastifyInstance) {
 				medications: meds,
 				doses,
 				thresholdDays: settings?.lowStockDays ?? 30,
+				stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
 				shareTakenBy: share.takenBy,
 				asNeededStockEffectsMilli,
 			});

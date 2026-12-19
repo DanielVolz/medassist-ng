@@ -1,5 +1,4 @@
 import type { doseTracking, medications } from "../db/schema.js";
-import { parseDoseId } from "../utils/dose-id.js";
 import { isAmountBasedPackageType } from "../utils/package-profiles.js";
 import {
 	getAverageOccurrencesPerDay,
@@ -10,7 +9,7 @@ import {
 	normalizeMedicationSchedule,
 	scopeIntakesToTakenBy,
 } from "../utils/scheduler-utils.js";
-import { computeMedicationStoredStock, groupDosesByMedication } from "./current-stock.js";
+import { computeMedicationCurrentStock, groupDosesByMedication } from "./current-stock.js";
 
 type MedicationRow = typeof medications.$inferSelect;
 type DoseRow = typeof doseTracking.$inferSelect;
@@ -85,44 +84,6 @@ function computeNextIntakeDate(intakes: Intake[], todayDateOnly: string): string
 	return nextOccurrenceMs === null ? null : toDateOnlyString(new Date(nextOccurrenceMs));
 }
 
-function computeTakenAmount(
-	medication: MedicationRow,
-	allIntakes: Intake[],
-	applicableIntakes: Intake[],
-	dosesByMedication: Map<number, DoseRow[]>
-): number {
-	const doseRows = dosesByMedication.get(medication.id) ?? [];
-	if (doseRows.length === 0) return 0;
-
-	const correctionDateOnlyMs = medication.lastStockCorrectionAt
-		? new Date(
-				medication.lastStockCorrectionAt.getFullYear(),
-				medication.lastStockCorrectionAt.getMonth(),
-				medication.lastStockCorrectionAt.getDate(),
-				0,
-				0,
-				0,
-				0
-			).getTime()
-		: 0;
-
-	let takenAmount = 0;
-	for (const dose of doseRows) {
-		if (dose.dismissed) continue;
-
-		const parsedDose = parseDoseId(dose.doseId);
-		if (!parsedDose) continue;
-		if (parsedDose.timestampMs < correctionDateOnlyMs) continue;
-
-		const intake = allIntakes[parsedDose.intakeIndex];
-		if (!intake || !applicableIntakes.includes(intake)) continue;
-
-		takenAmount += normalizeIntakeUsageForStock(intake, medication.medicationForm, medication.packageType);
-	}
-
-	return takenAmount;
-}
-
 function toNullableDate(value: string | null): string | null {
 	if (!value) return null;
 	return value.trim() ? value : null;
@@ -142,10 +103,18 @@ export function buildSharedMedicationOverview(options: {
 	medications: MedicationRow[];
 	doses: DoseRow[];
 	thresholdDays: number;
+	stockCalculationMode: "automatic" | "manual";
 	shareTakenBy?: string;
 	asNeededStockEffectsMilli?: Map<number, number>;
 }): SharedMedicationOverviewItem[] {
-	const { medications: medicationRows, doses, thresholdDays, shareTakenBy, asNeededStockEffectsMilli } = options;
+	const {
+		medications: medicationRows,
+		doses,
+		thresholdDays,
+		stockCalculationMode,
+		shareTakenBy,
+		asNeededStockEffectsMilli,
+	} = options;
 
 	const dosesByMedication = groupDosesByMedication(doses);
 
@@ -159,14 +128,14 @@ export function buildSharedMedicationOverview(options: {
 
 		const capacity = computeCapacity(medication);
 		const dailyDoseRate = computeDailyDoseRate(intakes, medication);
-		const takenAmount = computeTakenAmount(medication, schedule.intakes, intakes, dosesByMedication);
-		// Stored stock already contains loose units, stock corrections and the schedule rebase; only the doses
-		// counted for this share's recipient and the as-needed effect are deducted from it.
-		const rawCurrentStock =
-			computeMedicationStoredStock(medication) -
-			takenAmount -
-			(asNeededStockEffectsMilli?.get(medication.id) ?? 0) / 1000;
-		const currentStock = Math.max(0, Math.floor(rawCurrentStock));
+		// Stock belongs to the medication, so the recipient sees the owner's number; only the schedule-derived
+		// details below are scoped to the shared person.
+		const currentStock = computeMedicationCurrentStock({
+			medication,
+			doses: dosesByMedication.get(medication.id) ?? [],
+			stockCalculationMode,
+			asNeededStockEffectMilli: asNeededStockEffectsMilli?.get(medication.id) ?? 0,
+		});
 		const daysLeft = dailyDoseRate > 0 ? Math.floor(currentStock / dailyDoseRate) : null;
 		const depletionDate =
 			daysLeft === null ? null : toDateOnlyString(new Date(todayDate.getTime() + daysLeft * 86_400_000));

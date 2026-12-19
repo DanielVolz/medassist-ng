@@ -105,12 +105,13 @@ describe("buildSharedMedicationOverview", () => {
 			],
 			doses: [
 				dose({ doseId: "1-0-1773014400000" }),
-				dose({ id: 2, doseId: "1-0-1773139200000" }),
-				dose({ id: 3, doseId: "1-0-1773225600000" }),
-				dose({ id: 4, doseId: "1-0-1773225600000", dismissed: true }),
+				dose({ id: 2, doseId: "1-0-1773100800000" }),
+				dose({ id: 3, doseId: "1-0-1773187200000" }),
+				dose({ id: 4, doseId: "1-0-1773187200000", dismissed: true }),
 				dose({ id: 5, doseId: "invalid-dose" }),
 			],
 			thresholdDays: 6,
+			stockCalculationMode: "automatic",
 		});
 
 		expect(overview).toEqual([
@@ -132,6 +133,7 @@ describe("buildSharedMedicationOverview", () => {
 			medications: [medication({ packCount: 1, blistersPerPack: 1, pillsPerBlister: 10, looseTablets: 10 })],
 			doses: [],
 			thresholdDays: 3,
+			stockCalculationMode: "manual",
 		});
 
 		expect(overview[0]).toMatchObject({ capacity: 20, currentStock: 20 });
@@ -142,13 +144,16 @@ describe("buildSharedMedicationOverview", () => {
 			medications: [medication({ packCount: 0, looseTablets: 2 })],
 			doses: [dose({ doseId: "as-needed:opaque-event-anchor" })],
 			thresholdDays: 3,
+			stockCalculationMode: "manual",
 			asNeededStockEffectsMilli: new Map([[1, 1500]]),
 		});
 		expect(overview).toEqual([expect.objectContaining({ currentStock: 0, daysLeft: 0 })]);
 		expect(overview[0]).not.toHaveProperty("eventId");
 	});
 
-	it("scopes dose deductions to the shared recipient without compacting dose indexes", () => {
+	it("shows the owner's stock to the recipient while scoping schedule details without compacting dose indexes", () => {
+		// Stock is a property of the medication: the recipient must see the same number as the owner, so doses
+		// recorded for other people still reduce it. Only the schedule-derived details stay scoped to the recipient.
 		const overview = buildSharedMedicationOverview({
 			medications: [
 				medication({
@@ -180,15 +185,70 @@ describe("buildSharedMedicationOverview", () => {
 			],
 			doses: [dose({ doseId: "1-0-1773139200000" }), dose({ id: 2, doseId: "1-1-1773139200000" })],
 			thresholdDays: 3,
+			stockCalculationMode: "manual",
 			shareTakenBy: "Ava",
 		});
 
 		expect(overview[0]).toMatchObject({
-			currentStock: 9,
-			daysLeft: 4,
+			currentStock: 7,
+			daysLeft: 3,
 			nextIntakeDate: "2026-03-10",
-			priority: "normal",
+			priority: "high",
 		});
+	});
+
+	it("deducts elapsed automatic occurrences like the owner's stock", () => {
+		const overview = buildSharedMedicationOverview({
+			medications: [
+				medication({
+					intakesJson: JSON.stringify([
+						{ usage: 1, every: 1, start: "2026-03-07T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+					]),
+				}),
+			],
+			doses: [],
+			thresholdDays: 3,
+			stockCalculationMode: "automatic",
+		});
+
+		// Occurrences on March 7, 8, 9 and 10 (08:00) have passed at 12:00 UTC on March 10.
+		expect(overview[0]).toMatchObject({ currentStock: 6 });
+	});
+
+	it("keeps a schedule rebase compensating elapsed automatic occurrences", () => {
+		const overview = buildSharedMedicationOverview({
+			medications: [
+				medication({
+					scheduleStockRebaseMilli: 3000,
+					intakesJson: JSON.stringify([
+						{ usage: 1, every: 1, start: "2026-03-08T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+					]),
+				}),
+			],
+			doses: [],
+			thresholdDays: 3,
+			stockCalculationMode: "automatic",
+		});
+
+		// The +3 rebase offsets the three occurrences (March 8, 9 and 10) that elapsed since the schedule start.
+		expect(overview[0]).toMatchObject({ currentStock: 10 });
+	});
+
+	it("does not deduct a dose recorded before a same-day refill again in manual mode", () => {
+		const overview = buildSharedMedicationOverview({
+			medications: [
+				medication({
+					// The refill snapshot at 07:00 stores 19: 9 left after the 06:00 dose plus the 10 added.
+					stockAdjustment: 9,
+					lastStockCorrectionAt: new Date("2026-03-10T07:00:00.000Z"),
+				}),
+			],
+			doses: [dose({ doseId: "1-0-1773100800000", takenAt: new Date("2026-03-10T06:00:00.000Z") })],
+			thresholdDays: 3,
+			stockCalculationMode: "manual",
+		});
+
+		expect(overview[0]).toMatchObject({ currentStock: 19 });
 	});
 
 	it("reports amount-based stock from the loose amount and each stock priority", () => {
@@ -200,6 +260,7 @@ describe("buildSharedMedicationOverview", () => {
 			],
 			doses: [],
 			thresholdDays: 5,
+			stockCalculationMode: "manual",
 		});
 
 		expect(

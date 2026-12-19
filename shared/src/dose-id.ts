@@ -1,5 +1,28 @@
 const DAY_MS = 86_400_000;
-const doseIdKeyPattern = /^(\d+-\d+-)(\d+)(.*)$/;
+
+function readDigitsEnd(text: string, start: number): number {
+	let end = start;
+	while (end < text.length && text.charCodeAt(end) >= 48 && text.charCodeAt(end) <= 57) {
+		end += 1;
+	}
+	return end;
+}
+
+/** Splits `<digits>-<digits>-<dayKeyMs><suffix>` without a regular expression to avoid backtracking on library input. */
+function splitDoseId(doseId: string): { prefix: string; dayKey: string; suffix: string } | null {
+	const firstEnd = readDigitsEnd(doseId, 0);
+	if (firstEnd === 0 || doseId[firstEnd] !== "-") return null;
+	const secondEnd = readDigitsEnd(doseId, firstEnd + 1);
+	if (secondEnd === firstEnd + 1 || doseId[secondEnd] !== "-") return null;
+	const keyStart = secondEnd + 1;
+	const keyEnd = readDigitsEnd(doseId, keyStart);
+	if (keyEnd === keyStart) return null;
+	return {
+		prefix: doseId.slice(0, keyStart),
+		dayKey: doseId.slice(keyStart, keyEnd),
+		suffix: doseId.slice(keyEnd),
+	};
+}
 
 /**
  * Day key embedded in scheduled dose IDs: UTC midnight of the calendar date the occurrence falls on.
@@ -38,9 +61,9 @@ export function canonicalizeDoseDayKey(dayKeyMs: number): number {
 
 /** Rewrites a legacy dose ID created in the current runtime's time zone to its canonical form. */
 export function canonicalizeDoseId(doseId: string): string {
-	const match = doseIdKeyPattern.exec(doseId);
-	if (!match) return doseId;
-	const dayKeyMs = Number.parseInt(match[2], 10);
+	const parts = splitDoseId(doseId);
+	if (!parts) return doseId;
+	const dayKeyMs = Number.parseInt(parts.dayKey, 10);
 	if (!Number.isSafeInteger(dayKeyMs)) return doseId;
-	return `${match[1]}${canonicalizeDoseDayKey(dayKeyMs)}${match[3]}`;
+	return `${parts.prefix}${canonicalizeDoseDayKey(dayKeyMs)}${parts.suffix}`;
 }

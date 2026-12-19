@@ -457,6 +457,99 @@ describe("Integration Tests", () => {
 			}
 		);
 
+		it.each([
+			[
+				"two rows of one day migrating to the same target",
+				[
+					{ day: 17, form: "legacy", state: "taken", note: null },
+					{ day: 17, form: "canonical", state: "skipped", note: "moved note" },
+				],
+				{ form: "canonical", dismissed: 0, note: "moved note" },
+			],
+			[
+				"two rows of one day where the retained row has its own note",
+				[
+					{ day: 17, form: "legacy", state: "taken", note: "kept note" },
+					{ day: 17, form: "canonical", state: "skipped", note: "dropped note" },
+				],
+				{ form: "canonical", dismissed: 0, note: "kept note" },
+			],
+			[
+				"a migrating row that loses to the row at its target",
+				[
+					{ day: 17, form: "canonical", state: "skipped", note: "moved note" },
+					{ day: 18, form: "legacy", state: "taken", note: null },
+				],
+				{ form: "legacy", dismissed: 0, note: "moved note" },
+			],
+			[
+				"a migrating row that wins over the row at its target",
+				[
+					{ day: 17, form: "canonical", state: "taken", note: null },
+					{ day: 18, form: "canonical", state: "skipped", note: "moved note" },
+				],
+				{ form: "canonical", dismissed: 0, note: "moved note" },
+			],
+		])(
+			"should keep the journal note of a row removed during dose ID migration: %s",
+			async (_title, rowSpecs, expected) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Journal Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+						},
+					});
+					const medId = createRes.json().id;
+					const doseIdFor = (day: number, form: string) =>
+						form === "legacy"
+							? `${medId}-0-${new Date(2025, 9, day).getTime()}`
+							: `${medId}-0-${Date.UTC(2025, 9, day)}`;
+					for (const spec of rowSpecs) {
+						const inserted = await testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, ?, ?) RETURNING id",
+							args: [
+								doseIdFor(spec.day, spec.form),
+								spec.state === "skipped" ? 1 : 0,
+								spec.state === "skipped" ? 0 : 1_760_000_000,
+							],
+						});
+						if (spec.note === null) continue;
+						await testClient.execute({
+							sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, ?)",
+							args: [Number(inserted.rows[0].id), medId, spec.note],
+						});
+					}
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: { name: "Journal Med", blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }] },
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const rows = await testClient.execute({
+						sql: "SELECT d.dose_id, d.dismissed, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ?",
+						args: [`${medId}-%`],
+					});
+					expect(rows.rows).toHaveLength(1);
+					expect(rows.rows[0].dose_id).toBe(doseIdFor(18, expected.form));
+					expect(Number(rows.rows[0].dismissed)).toBe(expected.dismissed);
+					expect(rows.rows[0].note).toBe(expected.note);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
 		it("should migrate chained dose IDs without a unique-index error when a target is itself moving", async () => {
 			// Mon/Wed -> Wed/Thu moves Monday 13 to Wednesday 15 and Wednesday 15 to Thursday 16.
 			const createRes = await app.inject({

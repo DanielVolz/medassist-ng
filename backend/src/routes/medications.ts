@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { canonicalizeDoseDayKey, doseDayKeyToLocalDayStartMs, getDoseDayKeyMs } from "@medassist/shared";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
@@ -16,7 +16,11 @@ import {
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStockRaw } from "../services/current-stock.js";
-import { findDoseTrackingRows } from "../services/dose-tracking-service.js";
+import {
+	findDoseTrackingRows,
+	pickEffectiveDoseRow,
+	removeDuplicateDoseRows,
+} from "../services/dose-tracking-service.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
@@ -57,10 +61,11 @@ type DoseMigration = { dose: typeof doseTracking.$inferSelect; newDoseId: string
 /**
  * Several rows of one dose (for example a legacy and a canonical row of the same day) can move to the same
  * target ID. Keeps one per target, preferring a taken row over a skipped one and the oldest row on ties.
+ * `duplicateRowIdsByWinner` lists the rows to remove per retained row so their journal notes can move along.
  */
 function splitDuplicateDoseMigrations(migrations: DoseMigration[]): {
 	toApply: DoseMigration[];
-	duplicateRowIds: number[];
+	duplicateRowIdsByWinner: Map<number, number[]>;
 } {
 	const winnerByTarget = new Map<string, DoseMigration>();
 	for (const migration of migrations) {
@@ -72,9 +77,16 @@ function splitDuplicateDoseMigrations(migrations: DoseMigration[]): {
 		if (migrationWins) winnerByTarget.set(migration.newDoseId, migration);
 	}
 	const toApply = [...winnerByTarget.values()];
-	const winnerRowIds = new Set(toApply.map(({ dose }) => dose.id));
-	const duplicateRowIds = migrations.filter(({ dose }) => !winnerRowIds.has(dose.id)).map(({ dose }) => dose.id);
-	return { toApply, duplicateRowIds };
+	const duplicateRowIdsByWinner = new Map<number, number[]>();
+	for (const migration of migrations) {
+		const winner = winnerByTarget.get(migration.newDoseId);
+		if (!winner || winner.dose.id === migration.dose.id) continue;
+		duplicateRowIdsByWinner.set(winner.dose.id, [
+			...(duplicateRowIdsByWinner.get(winner.dose.id) ?? []),
+			migration.dose.id,
+		]);
+	}
+	return { toApply, duplicateRowIdsByWinner };
 }
 
 // New intake schema with per-intake takenBy
@@ -1071,9 +1083,9 @@ export async function medicationRoutes(app: FastifyInstance) {
 							const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
 							return [{ dose, newDoseId }];
 						});
-						const { toApply, duplicateRowIds } = splitDuplicateDoseMigrations(migrations);
-						if (duplicateRowIds.length > 0) {
-							await db.delete(doseTracking).where(inArray(doseTracking.id, duplicateRowIds));
+						const { toApply, duplicateRowIdsByWinner } = splitDuplicateDoseMigrations(migrations);
+						for (const [keepRowId, removeRowIds] of duplicateRowIdsByWinner) {
+							await removeDuplicateDoseRows({ userId, keepRowId, removeRowIds });
 						}
 
 						// A row may only move once the row sitting at its target has moved on (shifted schedules
@@ -1092,15 +1104,18 @@ export async function medicationRoutes(app: FastifyInstance) {
 							if (collidingRows.length > 0) {
 								const migratingRowWins = !dose.dismissed && collidingRows.every((row) => row.dismissed);
 								if (!migratingRowWins) {
-									await db.delete(doseTracking).where(eq(doseTracking.id, dose.id));
+									await removeDuplicateDoseRows({
+										userId,
+										keepRowId: pickEffectiveDoseRow(collidingRows)?.id ?? null,
+										removeRowIds: [dose.id],
+									});
 									return;
 								}
-								await db.delete(doseTracking).where(
-									inArray(
-										doseTracking.id,
-										collidingRows.map((row) => row.id)
-									)
-								);
+								await removeDuplicateDoseRows({
+									userId,
+									keepRowId: dose.id,
+									removeRowIds: collidingRows.map((row) => row.id),
+								});
 							}
 							await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
 						};

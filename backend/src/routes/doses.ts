@@ -16,7 +16,7 @@ import { computeMedicationCurrentStock } from "../services/current-stock.js";
 import {
 	findDoseTrackingRow,
 	findDoseTrackingRows,
-	loadUserTimezone,
+	loadTodayDoseDayKeys,
 	markDoseSkippedForUser,
 	markDoseTakenForUser,
 	unmarkDoseTakenForUser,
@@ -28,7 +28,13 @@ import {
 } from "../services/intake-journal-service.js";
 import { getActiveShareToken, shareTokenRateLimitKey } from "../services/share-token-service.js";
 import type { AuthUser } from "../types/fastify.js";
-import { getDoseDayPosition, isFutureDoseDay, type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
+import {
+	getDoseDayPosition,
+	isFutureDoseDay,
+	type ParsedDoseId,
+	parseDoseId,
+	type TodayDoseDayKeys,
+} from "../utils/dose-id.js";
 import { toLocalDateTimeOffsetString } from "../utils/local-date-time.js";
 import {
 	applyOpenApiRouteStandards,
@@ -205,14 +211,14 @@ function validateShareDoseIdWithMedicationMap(
 	share: typeof shareTokens.$inferSelect,
 	doseId: string,
 	medicationById: Map<number, MedicationRow>,
-	ownerTimezone: string
+	today: TodayDoseDayKeys
 ): boolean {
 	const parsedDose = parseDoseId(doseId);
 	if (!parsedDose) {
 		return false;
 	}
 
-	if (!isDoseInsideShareScheduleWindow(share, parsedDose, ownerTimezone)) {
+	if (!isDoseInsideShareScheduleWindow(share, parsedDose, today)) {
 		return false;
 	}
 
@@ -245,10 +251,14 @@ function validateShareDoseIdWithMedicationMap(
 	return expectedPersons.includes(parsedDose.personSuffix);
 }
 
-async function validateShareDoseId(share: typeof shareTokens.$inferSelect, doseId: string): Promise<boolean> {
+async function validateShareDoseId(
+	share: typeof shareTokens.$inferSelect,
+	doseId: string,
+	today: TodayDoseDayKeys
+): Promise<boolean> {
 	if (await isAsNeededAnchorDoseId(db, share.userId, doseId)) return false;
 	const medicationById = await loadShareVisibleMedicationMap(share);
-	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById, await loadUserTimezone(share.userId));
+	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById, today);
 }
 
 function hasShareWriteAccess(share: typeof shareTokens.$inferSelect): boolean {
@@ -272,10 +282,10 @@ function logShareDoseDebug(
 function isDoseInsideShareScheduleWindow(
 	share: typeof shareTokens.$inferSelect,
 	parsedDose: ParsedDoseId,
-	ownerTimezone: string
+	today: TodayDoseDayKeys
 ): boolean {
 	const scheduleDays = Math.max(1, share.scheduleDays ?? 30);
-	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(parsedDose, ownerTimezone);
+	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(parsedDose, today);
 	const earliestVisible = todayDayKeyMs - (scheduleDays - 1) * DAY_MS;
 	const latestVisibleExclusive = todayDayKeyMs + scheduleDays * DAY_MS;
 
@@ -591,7 +601,7 @@ export async function doseRoutes(app: FastifyInstance) {
 
 			const { doseId } = parsed.data;
 			const parsedDose = parseDoseId(doseId);
-			if (parsedDose && isFutureDoseDay(parsedDose, await loadUserTimezone(userId))) {
+			if (parsedDose && isFutureDoseDay(parsedDose, await loadTodayDoseDayKeys(userId))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped",
 					code: "FUTURE_DOSE",
@@ -692,10 +702,10 @@ export async function doseRoutes(app: FastifyInstance) {
 			if ((await getAsNeededAnchorDoseIds(db, userId, doseIds)).size > 0) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
-			const userTimezone = await loadUserTimezone(userId);
+			const today = await loadTodayDoseDayKeys(userId);
 			const hasFutureDose = doseIds.some((doseId) => {
 				const parsedDose = parseDoseId(doseId);
-				return parsedDose ? isFutureDoseDay(parsedDose, userTimezone) : false;
+				return parsedDose ? isFutureDoseDay(parsedDose, today) : false;
 			});
 			if (hasFutureDose) {
 				return reply.status(409).send({
@@ -814,9 +824,9 @@ export async function doseRoutes(app: FastifyInstance) {
 					.where(and(eq(doseTracking.userId, share.userId), medicationDoseFilter));
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
-			const ownerTimezone = await loadUserTimezone(share.userId);
+			const today = await loadTodayDoseDayKeys(share.userId);
 			const visibleDoses = scheduledDoses.filter((dose) =>
-				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, ownerTimezone)
+				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, today)
 			);
 
 			const journalDoseTrackingIds = new Set<number>();
@@ -892,7 +902,8 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
 			}
@@ -969,7 +980,8 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
 			}
@@ -1100,7 +1112,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in skip request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1115,7 +1128,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose, await loadUserTimezone(share.userId))) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, today)) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped via share link",
 					code: "FUTURE_DOSE",
@@ -1205,7 +1218,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in undo skip request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1292,7 +1306,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in mark request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1307,7 +1322,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose, await loadUserTimezone(share.userId))) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, today)) {
 				return reply.status(409).send({
 					error: "Future doses cannot be marked as taken via share link",
 					code: "FUTURE_DOSE",
@@ -1430,7 +1445,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in unmark request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`

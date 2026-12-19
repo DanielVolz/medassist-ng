@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getDeliveryError } from "../services/notifications/delivery-result.js";
 import { normalizeDateTime } from "../utils/date-time.js";
 import {
 	buildDoseId,
 	getDoseDayKeyInTimezone,
 	getDoseIdLookupForms,
+	getTodayDoseDayKeys,
 	isFutureDoseDay,
 	parseDoseId,
 } from "../utils/dose-id.js";
@@ -96,6 +97,20 @@ describe("shared backend utility regressions", () => {
 		expect(getDoseDayKeyInTimezone("Pacific/Honolulu", instant)).toBe(Date.UTC(2026, 11, 19));
 	});
 
+	it("builds one formatter per time zone and keeps day keys correct across repeated reads", () => {
+		const formatterConstructor = vi.spyOn(Intl, "DateTimeFormat");
+		try {
+			const instants = ["2026-12-19T10:00:00.000Z", "2026-12-19T20:00:00.000Z", "2026-12-20T10:00:00.000Z"];
+
+			const dayKeys = instants.map((instant) => getDoseDayKeyInTimezone("Asia/Kathmandu", new Date(instant)));
+
+			expect(dayKeys).toEqual([Date.UTC(2026, 11, 19), Date.UTC(2026, 11, 20), Date.UTC(2026, 11, 20)]);
+			expect(formatterConstructor).toHaveBeenCalledTimes(1);
+		} finally {
+			formatterConstructor.mockRestore();
+		}
+	});
+
 	it.each([
 		["UTC", "Pacific/Auckland", "2026-12-19T20:00:00.000Z", 20, false],
 		["UTC", "Pacific/Auckland", "2026-12-19T20:00:00.000Z", 21, true],
@@ -113,7 +128,7 @@ describe("shared backend utility regressions", () => {
 				const dose = parseDoseId(`7-0-${Date.UTC(2026, 11, day)}`);
 				if (!dose) throw new Error("expected a valid dose ID");
 
-				expect(isFutureDoseDay(dose, userTimezone, new Date(now))).toBe(expected);
+				expect(isFutureDoseDay(dose, getTodayDoseDayKeys(userTimezone, new Date(now)))).toBe(expected);
 			} finally {
 				if (originalTimezone === undefined) delete process.env.TZ;
 				else process.env.TZ = originalTimezone;
@@ -130,8 +145,8 @@ describe("shared backend utility regressions", () => {
 			const tomorrow = parseDoseId(`7-0-${new Date(2026, 11, 21).getTime()}`);
 			if (!today || !tomorrow) throw new Error("expected valid dose IDs");
 
-			expect(isFutureDoseDay(today, "Pacific/Honolulu", now)).toBe(false);
-			expect(isFutureDoseDay(tomorrow, "Pacific/Honolulu", now)).toBe(true);
+			expect(isFutureDoseDay(today, getTodayDoseDayKeys("Pacific/Honolulu", now))).toBe(false);
+			expect(isFutureDoseDay(tomorrow, getTodayDoseDayKeys("Pacific/Honolulu", now))).toBe(true);
 		} finally {
 			if (originalTimezone === undefined) delete process.env.TZ;
 			else process.env.TZ = originalTimezone;

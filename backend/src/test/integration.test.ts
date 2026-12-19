@@ -697,6 +697,46 @@ describe("Integration Tests", () => {
 			expect(afterDelete.rows[0].count).toBe(0);
 		});
 
+		it("should resolve the owner's calendar day once when listing shared doses", async () => {
+			const createRes = await app.inject({
+				method: "POST",
+				url: "/medications",
+				payload: {
+					name: "Listed Med",
+					takenBy: ["Anna"],
+					blisters: [{ usage: 1, every: 1, start: visibleDoseStartIso() }],
+				},
+			});
+			expect(createRes.statusCode, createRes.body).toBe(200);
+			const medId = createRes.json().id;
+			const shareRes = await app.inject({
+				method: "POST",
+				url: "/share",
+				payload: { takenBy: "Anna", scheduleDays: 30, allowMarkTaken: true },
+			});
+			expect(shareRes.statusCode, shareRes.body).toBe(200);
+			const token = shareRes.json().token;
+			const today = new Date();
+			for (const dayOffset of [-2, -1, 0]) {
+				const dayKey = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset);
+				await testClient.execute({
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, marked_by) VALUES (999999999, ?, 0, 1760000000, 'Anna')",
+					args: [`${medId}-0-${dayKey}`],
+				});
+			}
+
+			const dayKeyReads = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+			try {
+				const response = await app.inject({ method: "GET", url: `/share/${token}/doses` });
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json().doses).toHaveLength(3);
+				expect(dayKeyReads).toHaveBeenCalledTimes(1);
+			} finally {
+				dayKeyReads.mockRestore();
+			}
+		});
+
 		it("should show medication in shared schedule after marking dose", async () => {
 			// Create medication
 			const createRes = await app.inject({

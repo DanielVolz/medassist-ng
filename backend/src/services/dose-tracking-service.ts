@@ -2,7 +2,13 @@ import { canonicalizeDoseId } from "@medassist/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { doseTracking, medications, userSettings } from "../db/schema.js";
-import { getDoseIdLookupForms, isFutureDoseDay, parseDoseId } from "../utils/dose-id.js";
+import {
+	getDoseIdLookupForms,
+	getTodayDoseDayKeys,
+	isFutureDoseDay,
+	parseDoseId,
+	type TodayDoseDayKeys,
+} from "../utils/dose-id.js";
 import { getEffectiveTimezone, normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import {
 	filterScheduledDoseRows,
@@ -55,6 +61,11 @@ export async function loadUserTimezone(userId: number): Promise<string> {
 		.from(userSettings)
 		.where(eq(userSettings.userId, userId));
 	return getEffectiveTimezone(settings?.timezone);
+}
+
+/** "Today" for the user's calendar; load once per request or batch and pass it to the per-dose checks. */
+export async function loadTodayDoseDayKeys(userId: number): Promise<TodayDoseDayKeys> {
+	return getTodayDoseDayKeys(await loadUserTimezone(userId));
 }
 
 /**
@@ -152,6 +163,8 @@ export async function markDoseTakenForUser(input: {
 	doseId: string;
 	source: DoseTrackingSource;
 	markedBy?: string | null;
+	/** Pass when marking several doses so the user's time zone is loaded once. */
+	today?: TodayDoseDayKeys;
 }): Promise<MarkDoseTakenResult> {
 	const doseId = canonicalizeDoseId(input.doseId);
 	if (await isAsNeededAnchorDoseId(db, input.userId, doseId)) {
@@ -166,7 +179,7 @@ export async function markDoseTakenForUser(input: {
 		};
 	}
 
-	if (isFutureDoseDay(parsedDose, await loadUserTimezone(input.userId))) {
+	if (isFutureDoseDay(parsedDose, input.today ?? (await loadTodayDoseDayKeys(input.userId)))) {
 		return {
 			success: false,
 			code: "FUTURE_DOSE",

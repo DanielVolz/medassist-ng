@@ -68,10 +68,34 @@ export function getDoseIdLookupForms(doseId: string): string[] {
 	return legacyDoseId === canonicalDoseId ? [canonicalDoseId] : [canonicalDoseId, legacyDoseId];
 }
 
+const dayKeyFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getDayKeyFormatter(timezone: string): Intl.DateTimeFormat {
+	const cached = dayKeyFormatters.get(timezone);
+	if (cached) return cached;
+	const formatter = new Intl.DateTimeFormat("en-CA", {
+		timeZone: timezone,
+		year: "numeric",
+		month: "numeric",
+		day: "numeric",
+	});
+	dayKeyFormatters.set(timezone, formatter);
+	return formatter;
+}
+
 /** Day key (UTC midnight) of the calendar date that `now` shows in the given IANA time zone. */
 export function getDoseDayKeyInTimezone(timezone: string, now: Date = new Date()): number {
-	const [year, month, day] = now.toLocaleDateString("en-CA", { timeZone: timezone }).split("-").map(Number);
-	return Date.UTC(year, month - 1, day);
+	const parts = getDayKeyFormatter(timezone).formatToParts(now);
+	const readPart = (type: "year" | "month" | "day") => Number(parts.find((part) => part.type === type)?.value);
+	return Date.UTC(readPart("year"), readPart("month") - 1, readPart("day"));
+}
+
+/** "Today" as day keys: in the user's time zone for canonical IDs and in the server's for legacy IDs. */
+export type TodayDoseDayKeys = { userDayKeyMs: number; serverDayKeyMs: number };
+
+/** Compute once per request or batch and pass it to the per-dose checks. */
+export function getTodayDoseDayKeys(userTimezone: string, now: Date = new Date()): TodayDoseDayKeys {
+	return { userDayKeyMs: getDoseDayKeyInTimezone(userTimezone, now), serverDayKeyMs: getDoseDayKeyMs(now) };
 }
 
 /**
@@ -80,17 +104,14 @@ export function getDoseDayKeyInTimezone(timezone: string, now: Date = new Date()
  */
 export function getDoseDayPosition(
 	dose: ParsedDoseId,
-	userTimezone: string,
-	now: Date = new Date()
+	today: TodayDoseDayKeys
 ): { doseDayKeyMs: number; todayDayKeyMs: number } {
-	const todayDayKeyMs = isCanonicalDoseDayKey(dose.dayKeyMs)
-		? getDoseDayKeyInTimezone(userTimezone, now)
-		: getDoseDayKeyMs(now);
+	const todayDayKeyMs = isCanonicalDoseDayKey(dose.dayKeyMs) ? today.userDayKeyMs : today.serverDayKeyMs;
 	return { doseDayKeyMs: getDoseDayKeyMs(new Date(dose.timestampMs)), todayDayKeyMs };
 }
 
-export function isFutureDoseDay(dose: ParsedDoseId, userTimezone: string, now: Date = new Date()): boolean {
-	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(dose, userTimezone, now);
+export function isFutureDoseDay(dose: ParsedDoseId, today: TodayDoseDayKeys): boolean {
+	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(dose, today);
 	return doseDayKeyMs > todayDayKeyMs;
 }
 

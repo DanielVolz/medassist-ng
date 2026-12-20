@@ -27,6 +27,13 @@ const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 59
 
 type RefillErrorKey = "refill.errors.unknown" | "refill.errors.conflict" | "refill.errors.failed";
 
+// crypto.randomUUID() exists only in secure contexts, so it is missing on a plain-HTTP LAN origin such as the
+// documented UI sandbox. getRandomValues() is available there; the 32 hex characters satisfy the key format.
+function createIdempotencyKey(): string {
+	if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -242,12 +249,13 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 			};
 			setRefillSaving(true);
 			setRefillErrorKey(null);
-			const signature = JSON.stringify([medId, refillPacks, refillLoose, usePrescription]);
-			if (refillAttemptRef.current?.signature !== signature) {
-				refillAttemptRef.current = { signature, idempotencyKey: crypto.randomUUID() };
-			}
-			const { idempotencyKey } = refillAttemptRef.current;
 			try {
+				// Inside the try so that a failing key generation still releases the lock.
+				const signature = JSON.stringify([medId, refillPacks, refillLoose, usePrescription]);
+				if (refillAttemptRef.current?.signature !== signature) {
+					refillAttemptRef.current = { signature, idempotencyKey: createIdempotencyKey() };
+				}
+				const { idempotencyKey } = refillAttemptRef.current;
 				let res: Response | null = null;
 				try {
 					res = await authFetch(`/api/medications/${medId}/refill`, {

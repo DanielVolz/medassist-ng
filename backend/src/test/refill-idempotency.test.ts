@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Uses the production database client on a dedicated on-disk database so the real writer queue and the
 // partial unique index take part. Route suites that mock db/client cannot show that concurrent duplicates apply once.
@@ -205,13 +205,21 @@ describe("refill Idempotency-Key", () => {
 		const blocker = withImmediateWriteTransaction(async () => {
 			await writerHeld;
 		});
-		const pending = Array.from({ length: 4 }, () =>
-			refill(medicationId, { packsAdded: 1 }, { "idempotency-key": KEY })
-		);
-		await new Promise((resolve) => setTimeout(resolve, 150));
-		releaseWriter();
-		await blocker;
-		const responses = await Promise.all(pending);
+		// The route enters the write transaction only after its unlocked lookup, so four calls prove that all
+		// requests have passed that lookup and are queued behind the blocker. This replaces a timing guess.
+		const writeEntries = vi.spyOn(dbClient, "withImmediateWriteTransaction");
+		let responses: Awaited<ReturnType<typeof refill>>[];
+		try {
+			const pending = Array.from({ length: 4 }, () =>
+				refill(medicationId, { packsAdded: 1 }, { "idempotency-key": KEY })
+			);
+			await vi.waitFor(() => expect(writeEntries).toHaveBeenCalledTimes(4), { timeout: 5000 });
+			releaseWriter();
+			await blocker;
+			responses = await Promise.all(pending);
+		} finally {
+			writeEntries.mockRestore();
+		}
 
 		expect(responses.map((response) => response.statusCode)).toEqual([200, 200, 200, 200]);
 		expect(responses.filter((response) => response.headers["idempotent-replay"] === "true")).toHaveLength(3);

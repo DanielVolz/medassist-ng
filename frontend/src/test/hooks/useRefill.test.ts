@@ -428,6 +428,42 @@ describe("useRefill", () => {
 			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001"]);
 		});
 
+		it("falls back to getRandomValues where crypto.randomUUID is unavailable (non-secure origin)", async () => {
+			vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+			try {
+				const { result } = renderHook(() => useRefill());
+				act(() => result.current.openRefillModal());
+				await act(async () => {
+					await result.current.submitRefill(1, reloadDone());
+				});
+
+				const [key] = refillKeys();
+				expect(key).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("releases the mutation lock when no key can be generated", async () => {
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			vi.stubGlobal("crypto", {});
+			try {
+				await act(async () => {
+					await result.current.submitRefill(1, reloadDone()).catch(() => undefined);
+				});
+			} finally {
+				vi.unstubAllGlobals();
+			}
+
+			expect(result.current.refillSaving).toBe(false);
+			expect(refillKeys()).toEqual([]);
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+			expect(refillKeys()).toHaveLength(1);
+		});
+
 		it("reuses the key when the same attempt is retried after an unknown outcome", async () => {
 			mockFetch().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ ok: false, status: 504 });
 			const { result } = renderHook(() => useRefill());

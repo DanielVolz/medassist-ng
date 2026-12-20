@@ -120,7 +120,7 @@ export const expiryPrescriptionThresholdCorpus = [
 export const refillBaselineRegressionCorpus = [
 	{
 		name: "manual liquid refill baseline ignores pre-refill history",
-		initialQuantity: 5,
+		initialQuantity: 10,
 		refillQuantity: 5,
 		doseUsage: 5,
 		preRefillDoseDate: "2025-01-05",

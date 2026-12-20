@@ -1,6 +1,5 @@
 import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
-import { doseDayKeyToLocalDayStartMs } from "@medassist/shared";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
@@ -10,31 +9,23 @@ import { getAllUserSettings, type UserSettings } from "../routes/settings.js";
 import { parseIntEnv } from "../utils/env-parsing.js";
 import { escapeHtml } from "../utils/html.js";
 import type { ServiceLogger } from "../utils/logger.js";
-import {
-	isAmountBasedPackageType,
-	isLiquidContainerPackageType,
-	isTubePackageType,
-	normalizePackageType,
-} from "../utils/package-profiles.js";
+import { isLiquidContainerPackageType, isTubePackageType, normalizePackageType } from "../utils/package-profiles.js";
 // Import shared utilities
 import {
 	type Blister,
 	calculateDepletionInfo,
-	countScheduledOccurrencesInRange,
 	formatInTimezone,
 	getCurrentHourInTimezone,
-	getDateOnlyTimestamp,
 	getEffectiveTimezone,
 	getMsUntilNextCheck,
-	getNextScheduledOccurrenceTime,
 	getNextScheduledTime,
 	getTimezone,
 	getTodayInTimezone,
 	normalizeIntakeUsageForStock,
 	normalizeMedicationSchedule,
-	parseLocalDateTime,
 } from "../utils/scheduler-utils.js";
-import { filterScheduledDoseRows } from "./as-needed-intakes-service.js";
+import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "./as-needed-intakes-service.js";
+import { computeMedicationCurrentStock, groupDosesByMedication } from "./current-stock.js";
 import {
 	buildPrescriptionReminderPushNotification,
 	buildStockReminderPushNotification,
@@ -148,28 +139,13 @@ async function getMedicationsNeedingReminder(
 		.from(doseTracking)
 		.where(and(eq(doseTracking.userId, userId), eq(doseTracking.dismissed, false)));
 	const takenDoseRows = await filterScheduledDoseRows(db, userId, allTakenDoseRows);
+	const dosesByMedication = groupDosesByMedication(takenDoseRows);
 
-	const takenDoseIdsByMed = new Map<number, Set<string>>();
-	const takenDoseTimestamps = new Map<string, number>();
-	for (const dose of takenDoseRows) {
-		const parts = dose.doseId.split("-");
-		if (parts.length < 3) continue;
-		const medId = parseInt(parts[0], 10);
-		if (Number.isNaN(medId)) continue;
-
-		if (!takenDoseIdsByMed.has(medId)) {
-			takenDoseIdsByMed.set(medId, new Set());
-		}
-		takenDoseIdsByMed.get(medId)!.add(dose.doseId);
-		const rawTakenAt = Number(dose.takenAt);
-		let takenAtMs: number;
-		if (Number.isFinite(rawTakenAt)) {
-			takenAtMs = rawTakenAt < 1_000_000_000_000 ? rawTakenAt * 1000 : rawTakenAt;
-		} else {
-			takenAtMs = new Date(dose.takenAt).getTime();
-		}
-		takenDoseTimestamps.set(dose.doseId, takenAtMs);
-	}
+	const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
+		db,
+		userId,
+		rows.map((row) => row.id)
+	);
 
 	const lowStock: LowStockItem[] = [];
 	const now = Date.now();
@@ -190,101 +166,13 @@ async function getMedicationsNeedingReminder(
 			weekdays: i.weekdays,
 		}));
 
-		const originalTotalPills = isAmountBasedPackageType(packageType)
-			? row.looseTablets + (row.stockAdjustment ?? 0)
-			: row.packCount * row.blistersPerPack * row.pillsPerBlister + row.looseTablets + (row.stockAdjustment ?? 0);
-
-		const stockCorrectionCutoff = row.lastStockCorrectionAt ? new Date(row.lastStockCorrectionAt).getTime() : 0;
-		const takenDoseIds = takenDoseIdsByMed.get(row.id) ?? new Set<string>();
-
-		let consumed = 0;
-
-		if (stockCalculationMode === "automatic") {
-			blisters.forEach((blister, blisterIdx) => {
-				const blisterStart = parseLocalDateTime(blister.start).getTime();
-				if (Number.isNaN(blisterStart)) return;
-
-				const effectiveStart =
-					stockCorrectionCutoff > 0 && stockCorrectionCutoff >= blisterStart
-						? getNextScheduledOccurrenceTime(blister, stockCorrectionCutoff, false)
-						: blisterStart;
-				if (effectiveStart === null) return;
-
-				const intake = intakes[blisterIdx];
-				const intakePerson = intake?.takenBy;
-				const fallbackPeople = schedule.takenBy;
-				let peopleForThisIntake: Array<string | null>;
-				if (intakePerson) {
-					peopleForThisIntake = [intakePerson];
-				} else if (fallbackPeople.length > 0) {
-					peopleForThisIntake = fallbackPeople;
-				} else {
-					peopleForThisIntake = [null];
-				}
-
-				let timeBasedConsumed = 0;
-				let lastAutoConsumedDateMs = 0;
-
-				if (effectiveStart <= now) {
-					const { count: occurrences, lastOccurrenceMs } = countScheduledOccurrencesInRange(
-						blister,
-						effectiveStart,
-						now
-					);
-					timeBasedConsumed = occurrences * blister.usage * peopleForThisIntake.length;
-
-					if (lastOccurrenceMs !== null) {
-						lastAutoConsumedDateMs = getDateOnlyTimestamp(new Date(lastOccurrenceMs));
-					}
-				}
-
-				const stockCorrectionDateOnly =
-					stockCorrectionCutoff > 0 ? getDateOnlyTimestamp(new Date(stockCorrectionCutoff)) : 0;
-				const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
-
-				let earlyTakenConsumed = 0;
-				for (const doseId of takenDoseIds) {
-					const parts = doseId.split("-");
-					if (parts.length < 3) continue;
-					const bIdx = parseInt(parts[1], 10);
-					const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
-					if (!Number.isNaN(bIdx) && !Number.isNaN(timestamp) && bIdx === blisterIdx && timestamp > earlyCutoff) {
-						earlyTakenConsumed += blister.usage;
-					}
-				}
-
-				consumed += timeBasedConsumed + earlyTakenConsumed;
-			});
-		} else {
-			blisters.forEach((blister, blisterIdx) => {
-				const blisterStart = parseLocalDateTime(blister.start);
-				const blisterStartDateOnly = new Date(
-					blisterStart.getFullYear(),
-					blisterStart.getMonth(),
-					blisterStart.getDate()
-				).getTime();
-				if (Number.isNaN(blisterStartDateOnly)) return;
-
-				for (const doseId of takenDoseIds) {
-					const parts = doseId.split("-");
-					if (parts.length < 3) continue;
-
-					const parsedBlisterIdx = parseInt(parts[1], 10);
-					const doseTimestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
-					if (Number.isNaN(parsedBlisterIdx) || Number.isNaN(doseTimestamp) || parsedBlisterIdx !== blisterIdx) {
-						continue;
-					}
-
-					const takenAt = takenDoseTimestamps.get(doseId) ?? 0;
-					const afterCorrectionOrNoCorrection = stockCorrectionCutoff === 0 || takenAt > stockCorrectionCutoff;
-					if (doseTimestamp >= blisterStartDateOnly && afterCorrectionOrNoCorrection) {
-						consumed += blister.usage;
-					}
-				}
-			});
-		}
-
-		const currentPills = Math.max(0, originalTotalPills - consumed);
+		const currentPills = computeMedicationCurrentStock({
+			medication: row,
+			doses: dosesByMedication.get(row.id) ?? [],
+			stockCalculationMode,
+			asNeededStockEffectMilli: asNeededStockEffectsMilli.get(row.id) ?? 0,
+			nowMs: now,
+		});
 		const { daysLeft, depletionDate } = calculateDepletionInfo({ count: currentPills, blisters }, language);
 
 		if (daysLeft === null) continue;

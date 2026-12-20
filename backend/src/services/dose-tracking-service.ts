@@ -157,7 +157,7 @@ export async function unmarkDoseTakenForUser(input: { userId: number; doseId: st
 		);
 }
 
-async function isDoseOutOfStock(options: { userId: number; doseId: string }): Promise<boolean> {
+export async function isDoseOutOfStock(options: { userId: number; doseId: string }): Promise<boolean> {
 	const parsedDose = parseDoseId(options.doseId);
 	if (!parsedDose) {
 		return false;
@@ -173,7 +173,7 @@ async function isDoseOutOfStock(options: { userId: number; doseId: string }): Pr
 	}
 
 	const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, options.userId));
-	const stockCalculationMode = (settings?.stockCalculationMode as "automatic" | "manual") ?? "automatic";
+	const stockCalculationMode = settings?.stockCalculationMode === "manual" ? "manual" : "automatic";
 
 	const intakes = normalizeMedicationIntakes(medication);
 	const intake = intakes[parsedDose.intakeIndex];
@@ -199,6 +199,7 @@ async function isDoseOutOfStock(options: { userId: number; doseId: string }): Pr
 	const asNeededStockEffectMilli = await getActiveAsNeededStockEffectMilli(db, options.userId, medication.id);
 	const stockBeforeDoseMs = Math.max(0, scheduledOccurrenceMs - 1);
 
+	// Floored like the planner and shared views, so a remaining fraction of a unit counts as empty everywhere.
 	return (
 		computeMedicationCurrentStock({
 			medication,

@@ -36,6 +36,7 @@ const { medicationRoutes } = await import("../routes/medications.js");
 const { getMedicationsNeedingReminderForTests } = await import("../services/reminder-scheduler.js");
 
 async function clearTables() {
+	await testClient.execute("DELETE FROM as_needed_intake_events");
 	await testClient.execute("DELETE FROM refill_history");
 	await testClient.execute("DELETE FROM dose_tracking");
 	await testClient.execute("DELETE FROM share_tokens");
@@ -223,6 +224,30 @@ describe("Stock semantics parity (planner usage vs scheduler)", () => {
 		expect(usageRow.currentPills).toBe(schedulerRow!.medsLeft);
 	});
 
+	it("applies the schedule stock rebase in scheduler reminders like in planner usage", async () => {
+		await setStockMode("manual");
+		const medName = "Rebase Sync";
+		const medicationId = await createMedication({
+			name: medName,
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 10,
+			intakes: [{ usage: 1, every: 1, start: "2026-01-01T08:00:00" }],
+		});
+		await testClient.execute({
+			sql: "UPDATE medications SET schedule_stock_rebase_milli = ? WHERE id = ?",
+			args: [-3000, medicationId],
+		});
+
+		const usageRow = await getUsageRow(app, "2026-01-01T00:00:00.000Z", "2026-01-31T23:59:59.999Z", medName);
+		const lowStock = await getMedicationsNeedingReminderForTests(1, 7, 365, "en-US", "manual");
+		const schedulerRow = lowStock.find((r) => r.name === medName);
+
+		expect(schedulerRow).toBeDefined();
+		expect(usageRow.currentPills).toBe(7);
+		expect(schedulerRow!.medsLeft).toBe(7);
+	});
+
 	it("respects lastStockCorrectionAt cutoff in manual mode by takenAt", async () => {
 		await setStockMode("manual");
 		const medName = "Manual Correction";
@@ -258,6 +283,36 @@ describe("Stock semantics parity (planner usage vs scheduler)", () => {
 
 		expect(schedulerRow).toBeDefined();
 		expect(usageRow.currentPills).toBe(schedulerRow!.medsLeft);
+	});
+
+	it("classifies a remaining fraction of a unit as empty in planner usage and scheduler reminders", async () => {
+		await setStockMode("manual");
+		const medName = "Fractional Remainder";
+		const medicationId = await createMedication({
+			name: medName,
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 10,
+			intakes: [{ usage: 1, every: 1, start: "2026-01-01T08:00:00" }],
+		});
+		const anchor = await testClient.execute({
+			sql: "INSERT INTO dose_tracking (user_id, dose_id) VALUES (1, 'as-needed:parity-anchor') RETURNING id",
+		});
+		// 9.6 of 10 units taken as needed leave 0.4 units.
+		await testClient.execute({
+			sql: "INSERT INTO as_needed_intake_events (event_id, user_id, medication_id, dose_tracking_id, idempotency_key_hash, request_fingerprint, occurred_at, recorded_at, quantity_milli, quantity_unit, stock_effect_milli) VALUES ('parity-event', 1, ?, ?, 'key', 'fingerprint', 1, 1, 9600, 'pills', 9600)",
+			args: [medicationId, Number(anchor.rows[0].id)],
+		});
+
+		const usageRow = await getUsageRow(app, "2026-01-01T00:00:00.000Z", "2026-01-31T23:59:59.999Z", medName);
+		const lowStock = await getMedicationsNeedingReminderForTests(1, 7, 365, "en-US", "manual");
+		const schedulerRow = lowStock.find((r) => r.name === medName);
+
+		expect(usageRow.currentPills).toBe(0);
+		expect(schedulerRow).toBeDefined();
+		expect(schedulerRow!.medsLeft).toBe(usageRow.currentPills);
+		expect(schedulerRow!.daysLeft).toBe(0);
+		expect(schedulerRow!.isCritical).toBe(true);
 	});
 
 	it("counts early taken dose in automatic mode without drift", async () => {

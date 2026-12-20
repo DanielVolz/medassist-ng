@@ -3,15 +3,15 @@ import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { doseTracking, intakeJournal, medications, type shareTokens, userSettings } from "../db/schema.js";
+import { doseTracking, intakeJournal, medications, type shareTokens } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import { filterScheduledDoseRows, getActiveAsNeededStockEffectMilli } from "../services/as-needed-intakes-service.js";
-import { computeMedicationCurrentStock } from "../services/current-stock.js";
+import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
 import {
 	clearSkippedDosesForUser,
 	findDoseTrackingRows,
 	hasAsNeededAnchorForDoses,
+	isDoseOutOfStock,
 	loadTodayDoseDayKeys,
 	markDoseSkippedForUser,
 	markDoseTakenForUser,
@@ -41,12 +41,7 @@ import {
 	validationErrorSchema,
 } from "../utils/openapi-route-standards.js";
 import { tokenFingerprint, valueFingerprint } from "../utils/redaction.js";
-import {
-	normalizeMedicationIntakes,
-	normalizeMedicationSchedule,
-	parseLocalDateTime,
-	personTakesMedication,
-} from "../utils/scheduler-utils.js";
+import { normalizeMedicationSchedule, personTakesMedication } from "../utils/scheduler-utils.js";
 
 const DAY_MS = 86_400_000;
 
@@ -302,59 +297,6 @@ function isDoseMarkedOutsideShareLink(
 ): boolean {
 	if (existing.dismissed) return false;
 	return existing.markedBy !== getExpectedShareMarkedBy(share, parsedDose);
-}
-
-async function isDoseOutOfStock(options: {
-	userId: number;
-	doseId: string;
-	stockCalculationMode: "automatic" | "manual";
-}): Promise<boolean> {
-	const parsedDose = parseDoseId(options.doseId);
-	if (!parsedDose) {
-		return false;
-	}
-
-	const [medication] = await db
-		.select()
-		.from(medications)
-		.where(and(eq(medications.id, parsedDose.medicationId), eq(medications.userId, options.userId)));
-
-	if (!medication) {
-		return false;
-	}
-
-	const intakes = normalizeMedicationIntakes(medication);
-	const intake = intakes[parsedDose.intakeIndex];
-
-	const scheduledOccurrenceMs = intake
-		? (() => {
-				const doseDate = new Date(parsedDose.timestampMs);
-				const intakeStart = parseLocalDateTime(intake.start);
-				return new Date(
-					doseDate.getFullYear(),
-					doseDate.getMonth(),
-					doseDate.getDate(),
-					intakeStart.getHours(),
-					intakeStart.getMinutes(),
-					intakeStart.getSeconds(),
-					intakeStart.getMilliseconds()
-				).getTime();
-			})()
-		: parsedDose.timestampMs;
-
-	const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, options.userId));
-	const doses = await filterScheduledDoseRows(db, options.userId, allDoses);
-	const asNeededStockEffectMilli = await getActiveAsNeededStockEffectMilli(db, options.userId, medication.id);
-	const stockBeforeDoseMs = Math.max(0, scheduledOccurrenceMs - 1);
-	return (
-		computeMedicationCurrentStock({
-			medication,
-			doses,
-			stockCalculationMode: options.stockCalculationMode,
-			asNeededStockEffectMilli,
-			nowMs: stockBeforeDoseMs,
-		}) <= 0
-	);
 }
 
 function buildSharedJournalEntryDto(input: {
@@ -1312,12 +1254,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return { success: true, message: "Already marked" };
 			}
 
-			const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, share.userId));
-			const outOfStock = await isDoseOutOfStock({
-				userId: share.userId,
-				doseId,
-				stockCalculationMode: (settings?.stockCalculationMode as "automatic" | "manual") ?? "automatic",
-			});
+			const outOfStock = await isDoseOutOfStock({ userId: share.userId, doseId });
 			if (outOfStock) {
 				request.log.info(
 					`[ShareDose] Rejected out-of-stock mark request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`

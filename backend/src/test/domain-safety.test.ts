@@ -546,7 +546,10 @@ describe("Domain safety corpus: real route and service flows", () => {
 			},
 		});
 		expect(refillResponse.statusCode).toBe(200);
-		expect(refillResponse.json().newStock.totalPills).toBe(testCase.initialQuantity + testCase.refillQuantity);
+		// The pre-refill dose already left the container; it must be subtracted once, not re-counted later.
+		expect(refillResponse.json().newStock.totalPills).toBe(
+			testCase.initialQuantity - testCase.doseUsage + testCase.refillQuantity
+		);
 
 		await testDb
 			.update(medications)

@@ -367,7 +367,7 @@ export async function shareRoutes(app: FastifyInstance) {
 			);
 			const doseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, share.userId));
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doseRows);
-			const stockCalculationMode = (settings?.stockCalculationMode as "automatic" | "manual") ?? "automatic";
+			const stockCalculationMode = settings?.stockCalculationMode === "manual" ? "manual" : "automatic";
 
 			// Calculate authoritative currentStock for each medication
 			const medicationsWithBlisters = meds.map((medication) => {
@@ -385,6 +385,7 @@ export async function shareRoutes(app: FastifyInstance) {
 						medications: meds,
 						doses: scheduledDoses,
 						thresholdDays: settings?.lowStockDays ?? 30,
+						stockCalculationMode,
 						shareTakenBy: share.takenBy,
 						asNeededStockEffectsMilli,
 					})
@@ -406,7 +407,7 @@ export async function shareRoutes(app: FastifyInstance) {
 					reminderDaysBefore: settings?.reminderDaysBefore ?? 7,
 					expiryWarningDays: settings?.expiryWarningDays ?? 90,
 				},
-				stockCalculationMode: (settings?.stockCalculationMode as "automatic" | "manual") ?? "automatic",
+				stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
 				upcomingTodayOnly: settings?.upcomingTodayOnly ?? false,
 				shareScheduleTodayOnly: settings?.shareScheduleTodayOnly ?? false,
 			};
@@ -484,6 +485,7 @@ export async function shareRoutes(app: FastifyInstance) {
 				medications: meds,
 				doses,
 				thresholdDays: settings?.lowStockDays ?? 30,
+				stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
 				shareTakenBy: share.takenBy,
 				asNeededStockEffectsMilli,
 			});

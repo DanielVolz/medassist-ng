@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { doseTracking, medications } from "../db/schema.js";
-import { computeMedicationCurrentStock, computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import {
+	computeMedicationCurrentStock,
+	computeMedicationCurrentStockRaw,
+	floorToStockMilli,
+	groupDosesByMedication,
+} from "../services/current-stock.js";
 import { buildDoseId } from "../utils/dose-id.js";
 
 type MedicationRow = typeof medications.$inferSelect;
@@ -217,5 +222,79 @@ describe("computeMedicationCurrentStock", () => {
 		expect(computeMedicationCurrentStockRaw(options)).toBe(0.5);
 		expect(computeMedicationCurrentStock(options)).toBe(0);
 		expect(computeMedicationCurrentStockRaw({ ...options, asNeededStockEffectMilli: 9_000 })).toBe(0);
+	});
+});
+
+describe("floorToStockMilli", () => {
+	it("never rounds a snapshot up past the true amount", () => {
+		expect(floorToStockMilli(10 - 3 * 0.3334 + 10)).toBe(18_999);
+		expect(floorToStockMilli(0.0004)).toBe(0);
+		expect(floorToStockMilli(-2.0005)).toBe(-2001);
+	});
+
+	it("absorbs floating-point noise around exact thousandths", () => {
+		expect(floorToStockMilli(19.000000000000004)).toBe(19_000);
+		expect(floorToStockMilli(18.999999999999996)).toBe(19_000);
+		expect(floorToStockMilli(0.1 + 0.2)).toBe(300);
+	});
+});
+
+describe("whole-unit stock floor", () => {
+	const originalTimezone = process.env.TZ;
+
+	beforeEach(() => {
+		process.env.TZ = "UTC";
+	});
+
+	afterEach(() => {
+		if (originalTimezone === undefined) {
+			delete process.env.TZ;
+		} else {
+			process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("is not floored one unit short by float noise from ten manually taken 0.7-unit doses", () => {
+		const fractionalMedication = medication({
+			packCount: 0,
+			looseTablets: 10,
+			intakesJson: JSON.stringify([
+				{ usage: 0.7, every: 1, start: "2026-03-10T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+			]),
+		});
+		const doses = Array.from({ length: 10 }, (_, day) =>
+			dose({ id: day + 1, doseId: buildDoseId(7, 0, new Date(2026, 2, 10 + day).getTime()) })
+		);
+		// 10 - (0.7 added ten times) is 2.999999999999999 without noise tolerance.
+		const options = { medication: fractionalMedication, doses, stockCalculationMode: "manual" as const };
+
+		expect(computeMedicationCurrentStockRaw(options)).toBe(3);
+		expect(computeMedicationCurrentStock(options)).toBe(3);
+	});
+
+	it("still floors a genuine remainder below the next whole unit", () => {
+		const options = {
+			medication: medication({ packCount: 0, looseTablets: 100, scheduleStockRebaseMilli: -40, intakesJson: "[]" }),
+			doses: [],
+			stockCalculationMode: "manual" as const,
+		};
+
+		expect(computeMedicationCurrentStockRaw(options)).toBe(99.96);
+		expect(computeMedicationCurrentStock(options)).toBe(99);
+	});
+});
+
+describe("groupDosesByMedication", () => {
+	it("groups rows by the medication in their dose ID and ignores unparseable IDs", () => {
+		const first = dose({ id: 1, doseId: "7-0-1773139200000" });
+		const second = dose({ id: 2, doseId: "7-1-1773139200000" });
+		const other = dose({ id: 3, doseId: "8-0-1773139200000" });
+		const invalid = dose({ id: 4, doseId: "as-needed:opaque-anchor" });
+
+		const grouped = groupDosesByMedication([first, other, invalid, second]);
+
+		expect(grouped.get(7)).toEqual([first, second]);
+		expect(grouped.get(8)).toEqual([other]);
+		expect(grouped.size).toBe(2);
 	});
 });

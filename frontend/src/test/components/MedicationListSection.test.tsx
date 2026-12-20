@@ -42,6 +42,7 @@ function renderSection(props: {
 	onImagePreview?: (med: Medication) => void;
 	canRecordNow?: (med: Medication) => boolean;
 	onRecordNow?: (med: Medication) => void;
+	editDisabled?: boolean;
 }) {
 	return render(
 		<MedicationListSection
@@ -53,6 +54,7 @@ function renderSection(props: {
 			onNewEntry={vi.fn()}
 			onOpenReport={vi.fn()}
 			onEdit={vi.fn()}
+			editDisabled={props.editDisabled}
 			canRecordNow={props.canRecordNow}
 			onRecordNow={props.onRecordNow}
 			onView={vi.fn()}
@@ -87,6 +89,13 @@ describe("MedicationListSection", () => {
 		expect(screen.getByRole("button", { name: "medications.list.actionEdit Ibuprofen" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "medications.list.actionDelete Aspirin" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "medications.list.actionDelete Ibuprofen" })).toBeInTheDocument();
+	});
+
+	it("disables the edit entries but keeps the other row actions while editing is disabled", () => {
+		renderSection({ orderedMeds: [createMedication({ id: 1, name: "Aspirin", imageUrl: null })], editDisabled: true });
+
+		expect(screen.getByRole("button", { name: "medications.list.actionEdit Aspirin" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "medications.list.actionDelete Aspirin" })).toBeEnabled();
 	});
 
 	it("labels and controls the collapsed obsolete medication list", () => {

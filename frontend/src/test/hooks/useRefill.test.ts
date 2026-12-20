@@ -1,5 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LoadMedications, MedicationLoadResult } from "../../hooks/useMedications";
+import { useMedications } from "../../hooks/useMedications";
 import { useModalHistory } from "../../hooks/useModalHistory";
 import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication } from "../../types";
@@ -24,13 +26,24 @@ vi.mock("../../context/FeedbackContext", () => ({
 
 vi.mock("../../utils/logger", () => ({ log: loggerMock }));
 
+// Translations are bare keys unless a test switches the "language" by setting a prefix.
+const i18nMock = vi.hoisted(() => ({ prefix: "" }));
+vi.mock("react-i18next", () => ({
+	useTranslation: () => ({
+		t: (key: string) => `${i18nMock.prefix}${key}`,
+		i18n: { language: "en-US", changeLanguage: vi.fn() },
+	}),
+	I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
+	initReactI18next: { type: "3rdParty", init: vi.fn() },
+}));
+
 function parseRequestBody(requestInit: RequestInit | undefined) {
 	expect(requestInit).toBeDefined();
 	expect(typeof requestInit?.body).toBe("string");
 	return JSON.parse(requestInit?.body as string) as Record<string, unknown>;
 }
 
-const reloadDone = () => vi.fn().mockResolvedValue(undefined);
+const reloadDone = () => vi.fn<LoadMedications>().mockResolvedValue("applied");
 
 function deferred<T>() {
 	let resolve: (value: T) => void = () => {};
@@ -360,11 +373,18 @@ describe("useRefill", () => {
 
 			expect(result.current.refillPacks).toBe(1);
 			expect(result.current.refillError).toBe("refill.errors.unknown");
+		});
 
-			act(() => result.current.setRefillPacks(2));
+		it.each([
+			["packs", (api: ReturnType<typeof useRefill>) => api.setRefillPacks(2)],
+			["loose pills", (api: ReturnType<typeof useRefill>) => api.setRefillLoose(3)],
+			["prescription toggle", (api: ReturnType<typeof useRefill>) => api.setUsePrescriptionRefill(true)],
+		])("keeps the unknown-outcome warning when the %s input is edited", async (_name, edit) => {
+			const { result } = await submitWithOutcome(() => mockFetch().mockRejectedValueOnce(new Error("offline")));
 
-			expect(result.current.refillPacks).toBe(2);
-			expect(result.current.refillError).toBeNull();
+			act(() => edit(result.current));
+
+			expect(result.current.refillError).toBe("refill.errors.unknown");
 		});
 
 		it.each([
@@ -602,7 +622,7 @@ describe("useRefill", () => {
 				["the dialog is dismissed", true],
 				["the history response has arrived", false],
 			])("keeps the lock until the stock reload has finished when %s first", async (_name, dismissFirst) => {
-				const reload = deferred<void>();
+				const reload = deferred<MedicationLoadResult>();
 				const loadMeds = vi.fn(() => reload.promise);
 				const { result, request, pending } = startRefill(loadMeds);
 				if (dismissFirst) act(() => result.current.closeRefillModal());
@@ -631,7 +651,7 @@ describe("useRefill", () => {
 				expect(patchCalls()).toBe(0);
 
 				await act(async () => {
-					reload.resolve();
+					reload.resolve("applied");
 					await pending();
 				});
 
@@ -664,7 +684,7 @@ describe("useRefill", () => {
 			)(
 				"reports the outcome at once but keeps the lock until the silent reload has finished after %s (dialog dismissed: %s)",
 				async (_name, dismissed, settle) => {
-					const reload = deferred<void>();
+					const reload = deferred<MedicationLoadResult>();
 					const loadMeds = vi.fn(() => reload.promise);
 					const { result, request, pending } = startRefill(loadMeds);
 					if (dismissed) act(() => result.current.closeRefillModal());
@@ -706,7 +726,7 @@ describe("useRefill", () => {
 					expect(postCalls()).toBe(1);
 
 					await act(async () => {
-						reload.resolve();
+						reload.resolve("applied");
 						await pending();
 					});
 
@@ -720,7 +740,7 @@ describe("useRefill", () => {
 			);
 
 			it("releases the lock when the silent reload fails", async () => {
-				const reload = deferred<void>();
+				const reload = deferred<MedicationLoadResult>();
 				const { result, request, pending } = startRefill(vi.fn(() => reload.promise));
 
 				await act(async () => {
@@ -921,7 +941,7 @@ describe("useRefill", () => {
 			all: [{ name: bottleMed.name, medsLeft: stockFloor, stockFloor, daysLeft: 99 }] as Coverage[],
 		});
 
-		function startCorrection(loadMeds: () => Promise<void>) {
+		function startCorrection(loadMeds: LoadMedications) {
 			const patch = deferred<{ ok: boolean }>();
 			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(patch.promise);
 			const hook = renderHook(() => useRefill());
@@ -935,7 +955,7 @@ describe("useRefill", () => {
 		}
 
 		it("does not reopen the dialog or prefill stale stock until the request and the reload have finished", async () => {
-			const reload = deferred<void>();
+			const reload = deferred<MedicationLoadResult>();
 			const { result, patch, pending } = startCorrection(() => reload.promise);
 			const patchCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
 			expect(patchCalls()).toBe(1);
@@ -960,7 +980,7 @@ describe("useRefill", () => {
 			expect(result.current.editStockSaving).toBe(true);
 
 			await act(async () => {
-				reload.resolve();
+				reload.resolve("applied");
 				await pending();
 			});
 
@@ -1233,6 +1253,343 @@ describe("useRefill", () => {
 		});
 	});
 
+	describe("stale stock after a failed medication reload", () => {
+		const staleMed = createRefillMedication({ id: 5, packageType: "bottle", totalPills: 120, looseTablets: 100 });
+		const freshMed = { ...staleMed, looseTablets: 40 };
+		const coverage = { all: [] as Coverage[] };
+		const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: () => Promise.resolve(body) });
+
+		// Routes the requests of both hooks; `stockMutationStatus` answers the PATCH and the POST.
+		function mockServer(options: { stockMutationStatus: number; medications: () => unknown }) {
+			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, init?: RequestInit) => {
+				if (url.startsWith("/api/medications?")) return Promise.resolve(options.medications());
+				if (url.endsWith("/refills")) return Promise.resolve(json([]));
+				if (init?.method === "PATCH" || init?.method === "POST") {
+					return Promise.resolve(json({}, options.stockMutationStatus));
+				}
+				return Promise.resolve(json({}));
+			});
+		}
+
+		async function renderLoaded() {
+			let medications: () => unknown = () => json([staleMed]);
+			mockServer({ stockMutationStatus: 200, medications: () => medications() });
+			const hook = renderHook(() => {
+				const meds = useMedications();
+				const refill = useRefill({ refreshFailed: meds.refreshFailed });
+				return { meds, refill };
+			});
+			await act(async () => {
+				await hook.result.current.meds.loadMeds();
+			});
+			expect(hook.result.current.meds.meds).toEqual([staleMed]);
+			return {
+				...hook,
+				setServer: (stockMutationStatus: number, nextMedications: () => unknown) => {
+					medications = nextMedications;
+					mockServer({ stockMutationStatus, medications: () => medications() });
+				},
+			};
+		}
+
+		function expectDialogsBlocked(result: { current: { refill: ReturnType<typeof useRefill> } }) {
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			expect(result.current.refill.showEditStockModal).toBe(false);
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(false);
+		}
+
+		it("blocks both dialogs after a successful correction whose reload failed, until a retry applies the stock", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			setServer(200, () => json({}, 503));
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.showEditStockModal).toBe(false);
+			expect(result.current.refill.editStockSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(result.current.meds.meds).toEqual([staleMed]);
+			expectDialogsBlocked(result);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(false);
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			expect(result.current.meds.meds).toEqual([freshMed]);
+		});
+
+		it("opens the dialogs with the fresh stock when the reload after a correction succeeds", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json([freshMed]));
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.meds.meds).toEqual([freshMed]);
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			act(() => result.current.refill.closeEditStockModal());
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("blocks both dialogs after a successful refill whose reload failed", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(200, () => json({}, 500));
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(result.current.refill.refillSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expectDialogsBlocked(result);
+		});
+
+		it("keeps the unknown-outcome message and blocks the dialogs when the silent reload fails as well", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			expect(result.current.meds.refreshFailed).toBe(true);
+			act(() => result.current.refill.closeRefillModal());
+			expectDialogsBlocked(result);
+		});
+
+		const requestsWithMethod = (method: string) =>
+			(global.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(([, init]) => init?.method === method);
+
+		it("does not send a second refill from the still-open dialog while the recovery reload has failed", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+			expect(result.current.refill.showRefillModal).toBe(true);
+			expect(result.current.refill.refillSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("does not send a stock correction from an already-open dialog while the list is outdated", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(requestsWithMethod("PATCH")).toHaveLength(0);
+			expect(result.current.refill.showEditStockModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("PATCH")).toHaveLength(1);
+		});
+
+		it("closes an open correction dialog when the recovery applies fresh stock, and the reopened dialog shows it", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			const staleStock = result.current.refill.editStockPartialBlisterPills;
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(result.current.refill.showEditStockModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.refill.showEditStockModal).toBe(false);
+
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			expect(result.current.refill.editStockPartialBlisterPills).not.toBe(staleStock);
+		});
+
+		it("closes an open refill dialog when the recovery applies fresh stock", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.refill.showRefillModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("moves the unknown-outcome warning to the global feedback once when the recovery closes the refill dialog", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
+		});
+
+		it("shows the refill error and its forwarded feedback in the current language after a language switch", async () => {
+			i18nMock.prefix = "";
+			try {
+				const { result, setServer, rerender } = await renderLoaded();
+				act(() => result.current.refill.openRefillModal());
+				setServer(502, () => json({}, 503));
+				await act(async () => {
+					await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+				});
+				expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+
+				// A settings load changes the language before the recovery.
+				i18nMock.prefix = "de:";
+				rerender();
+				expect(result.current.refill.refillError).toBe("de:refill.errors.unknown");
+
+				setServer(200, () => json([freshMed]));
+				await act(async () => {
+					await result.current.meds.loadMeds({ silent: true });
+				});
+
+				expect(result.current.refill.showRefillModal).toBe(false);
+				expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+				expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "de:refill.errors.unknown", tone: "error" });
+			} finally {
+				i18nMock.prefix = "";
+			}
+		});
+
+		it("still forwards the unknown-outcome warning once when the form was edited before the recovery", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			act(() => result.current.refill.setRefillPacks(3));
+			act(() => result.current.refill.setRefillLoose(2));
+			act(() => result.current.refill.setUsePrescriptionRefill(true));
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			// Submitting stays blocked by the failed reload.
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
+		});
+
+		it("sends no feedback when the recovery closes a refill dialog that holds a different or no error", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(400, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.refill.refillError).toBe("refill.errors.failed");
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+		});
+
+		it("leaves open dialogs alone when no reload failed before", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showEditStockModal).toBe(true);
+		});
+
+		it("does not block the dialogs when the refill is rejected without a reload", async () => {
+			const { result, setServer } = await renderLoaded();
+			setServer(409, () => json([staleMed]));
+			act(() => result.current.refill.openRefillModal());
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+	});
+
 	describe("failure logging", () => {
 		const mockFetch = () => global.fetch as ReturnType<typeof vi.fn>;
 		const bottle = createRefillMedication({ id: 7 });
@@ -1246,7 +1603,7 @@ describe("useRefill", () => {
 			});
 		}
 
-		async function correctOnce(settle: () => void, loadMeds: () => Promise<void> = reloadDone()) {
+		async function correctOnce(settle: () => void, loadMeds: LoadMedications = reloadDone()) {
 			settle();
 			const { result } = renderHook(() => useRefill());
 			act(() => result.current.openEditStockModal(bottle, { all: [] }));

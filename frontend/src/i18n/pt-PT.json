@@ -602,6 +602,10 @@
       "unknown": "Não foi possível confirmar o reabastecimento, por isso não é claro se foi guardado. Verifique a reserva e o histórico de recarga deste medicamento antes de tentar novamente, para não registar o reabastecimento duas vezes.",
       "conflict": "O medicamento foi alterado ou não restam reabastecimentos da receita. Recarregue e tente novamente."
     },
+    "stockRefreshFailed": {
+      "title": "A reserva pode estar desatualizada",
+      "message": "Não foi possível carregar os dados mais recentes dos medicamentos, por isso a reserva apresentada pode estar desatualizada. O reabastecimento, a correção da reserva, a edição de medicamentos existentes e o seu registo ficam em pausa até os dados serem atualizados."
+    },
     "packs": "Caixas para adicionar",
     "pillsToAdd": "Comprimidos para adicionar",
     "puffsToAdd": "Inalações a adicionar",

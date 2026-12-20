@@ -1134,7 +1134,7 @@ describe("MedDetailModal refill history check", () => {
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
-	it("keeps the entries visible while a reload runs", () => {
+	it("keeps the entries visible and says that a reload runs", () => {
 		const refillHistory: RefillEntry[] = [
 			{ id: 1, refillDate: new Date().toISOString(), packsAdded: 1, loosePillsAdded: 0, quantityAdded: 30 },
 		];
@@ -1142,7 +1142,7 @@ describe("MedDetailModal refill history check", () => {
 		render(<MedDetailModal {...defaultProps} refillHistory={refillHistory} refillHistoryLoading={true} />);
 
 		expect(screen.getByRole("button", { name: /refill\.history \(1\)/i })).toBeInTheDocument();
-		expect(screen.queryByText("refill.historyLoading")).not.toBeInTheDocument();
+		expect(screen.getByText("refill.historyLoading")).toBeInTheDocument();
 	});
 
 	it("shows neither a notice nor a loading text for a loaded empty history", () => {

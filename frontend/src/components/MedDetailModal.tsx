@@ -1234,7 +1234,7 @@ export function MedDetailModal({
 							/>
 						</div>
 					)}
-					{refillHistoryLoading && !refillHistoryFailed && refillHistory.length === 0 && (
+					{refillHistoryLoading && !refillHistoryFailed && (
 						<div className={classes["med-detail-section"]}>
 							<span className={classes["med-detail-label"]}>{t("refill.historyLoading")}</span>
 						</div>

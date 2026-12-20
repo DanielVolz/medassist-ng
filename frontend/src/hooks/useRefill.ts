@@ -14,7 +14,7 @@ import {
 } from "../types";
 import { log } from "../utils/logger";
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
-import type { LoadMedications } from "./useMedications";
+import { LOAD_DEADLINE_MS, type LoadMedications, withDeadline } from "./useMedications";
 import { useModalHistory } from "./useModalHistory";
 
 // A server error status does not establish that the refill was rolled back. The backend commits the refill
@@ -194,16 +194,24 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	const loadRefillHistory = useCallback(
 		async (medId: number) => {
 			const request = { medId };
+			const fetchRefillHistory = async (id: number): Promise<RefillEntry[]> => {
+				const res = await authFetch(`/api/medications/${id}/refills`);
+				if (!res.ok) throw new Error(`HTTP ${res.status}`);
+				const data = await res.json();
+				const entries: unknown = Array.isArray(data) ? data : data?.refills;
+				if (!Array.isArray(entries)) throw new Error("Invalid refill history response");
+				return entries;
+			};
 			historyRequestRef.current = request;
 			setHistory((current) =>
 				current.medId === medId ? { ...current, loading: true } : { medId, entries: [], loading: true, failed: false }
 			);
 			try {
-				const res = await authFetch(`/api/medications/${medId}/refills`);
-				if (!res.ok) throw new Error(`HTTP ${res.status}`);
-				const data = await res.json();
+				// The whole request, including reading the body, has a deadline: a hung connection ends as a failure
+				// that the user can retry instead of keeping the loading state or a disabled Retry forever.
+				const entries = await withDeadline(fetchRefillHistory(medId), LOAD_DEADLINE_MS);
 				if (historyRequestRef.current !== request) return;
-				setHistory({ medId, entries: Array.isArray(data) ? data : data.refills || [], loading: false, failed: false });
+				setHistory({ medId, entries, loading: false, failed: false });
 			} catch (error) {
 				if (historyRequestRef.current !== request) return;
 				log.warn("[useRefill] refill history request failed", { medicationId: medId, error: getErrorMessage(error) });

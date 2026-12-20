@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadMedications, MedicationLoadResult } from "../../hooks/useMedications";
-import { useMedications } from "../../hooks/useMedications";
+import { LOAD_DEADLINE_MS, useMedications } from "../../hooks/useMedications";
 import { useModalHistory } from "../../hooks/useModalHistory";
 import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication } from "../../types";
@@ -194,6 +194,8 @@ describe("useRefill", () => {
 			["a network failure", () => mockFetch().mockRejectedValueOnce(new Error("Network error"))],
 			["an error response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 500 })],
 			["a malformed payload", () => mockFetch().mockResolvedValueOnce(respond(null))],
+			["an object without a refills list", () => mockFetch().mockResolvedValueOnce(respond({}))],
+			["a refills value that is not a list", () => mockFetch().mockResolvedValueOnce(respond({ refills: "none" }))],
 		])("reports a failed load after %s separately from an empty history", async (_name, settle) => {
 			settle();
 			const { result } = renderHook(() => useRefill());
@@ -209,6 +211,30 @@ describe("useRefill", () => {
 				"[useRefill] refill history request failed",
 				expect.objectContaining({ medicationId: 1 })
 			);
+		});
+
+		it("ends a request that never answers as a failure that can be retried", async () => {
+			vi.useFakeTimers();
+			try {
+				mockFetch().mockReturnValueOnce(new Promise(() => {}));
+				const { result } = renderHook(() => useRefill());
+				let pending: Promise<void> = Promise.resolve();
+
+				act(() => {
+					pending = result.current.loadRefillHistory(1);
+				});
+				expect(result.current.refillHistoryLoading).toBe(true);
+
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(LOAD_DEADLINE_MS);
+					await pending;
+				});
+
+				expect(result.current.refillHistoryLoading).toBe(false);
+				expect(result.current.refillHistoryFailed).toBe(true);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("reports an empty history as loaded, not failed", async () => {

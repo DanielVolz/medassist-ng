@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Import actual utility functions from scheduler-utils
 import {
@@ -13,6 +13,7 @@ import {
 	formatInTimezone,
 	getAverageOccurrencesPerDay,
 	getCurrentHourInTimezone,
+	getEffectiveTimezone,
 	getMaxScheduledGapDays,
 	getMsUntilNextCheck,
 	getNextScheduledOccurrenceTime,
@@ -25,6 +26,7 @@ import {
 	normalizeIntake,
 	normalizeMedicationSchedule,
 	parseBlisters,
+	parseClientTimezone,
 	parseIntakeReminderState,
 	parseIntakesJson,
 	parseReminderState,
@@ -52,11 +54,64 @@ describe("Scheduler Utils - Timezone Functions", () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		if (originalTz !== undefined) {
 			process.env.TZ = originalTz;
 		} else {
 			delete process.env.TZ;
 		}
+	});
+
+	function stubSystemTimezone(timeZone: string | undefined) {
+		vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone } as never);
+	}
+
+	describe("getEffectiveTimezone", () => {
+		it("prefers the explicit setting, then the client zone, then the server zone", () => {
+			process.env.TZ = "Europe/Berlin";
+			expect(getEffectiveTimezone("Pacific/Honolulu", "Pacific/Auckland")).toBe("Pacific/Honolulu");
+			expect(getEffectiveTimezone("Not/AZone", "Pacific/Auckland")).toBe("Pacific/Auckland");
+			expect(getEffectiveTimezone(null, "Pacific/Auckland")).toBe("Pacific/Auckland");
+			expect(getEffectiveTimezone(null, null)).toBe("Europe/Berlin");
+			expect(getEffectiveTimezone(undefined)).toBe("Europe/Berlin");
+		});
+	});
+
+	describe("parseClientTimezone", () => {
+		it.each(["Pacific/Auckland", "UTC", "Etc/GMT+5"])("accepts %s", (value) => {
+			expect(parseClientTimezone(value)).toBe(value);
+		});
+
+		it("accepts a multi-segment name and is stable across spellings", () => {
+			const canonical = parseClientTimezone("America/Argentina/Buenos_Aires");
+			expect(canonical).not.toBeNull();
+			expect(parseClientTimezone("america/argentina/buenos_aires")).toBe(canonical);
+		});
+
+		it("trims surrounding whitespace", () => {
+			expect(parseClientTimezone(" Pacific/Auckland ")).toBe("Pacific/Auckland");
+		});
+
+		it("returns one canonical identifier for equivalent spellings", () => {
+			expect(parseClientTimezone("pacific/auckland")).toBe("Pacific/Auckland");
+			expect(parseClientTimezone("PACIFIC/AUCKLAND")).toBe("Pacific/Auckland");
+			expect(parseClientTimezone("utc")).toBe(parseClientTimezone("UTC"));
+		});
+
+		it.each([
+			undefined,
+			null,
+			42,
+			["Pacific/Auckland"],
+			"",
+			"Mars/Olympus",
+			"+14:00",
+			"Pacific/Auckland,UTC",
+			"../etc/passwd",
+			`Pacific/${"A".repeat(64)}`,
+		])("ignores %j", (value) => {
+			expect(parseClientTimezone(value)).toBeNull();
+		});
 	});
 
 	describe("getTimezone", () => {
@@ -65,9 +120,25 @@ describe("Scheduler Utils - Timezone Functions", () => {
 			expect(getTimezone()).toBe("America/New_York");
 		});
 
-		it("should return UTC when TZ not set", () => {
+		it("should return the operating system time zone when TZ not set", () => {
 			delete process.env.TZ;
+			stubSystemTimezone("Pacific/Auckland");
+			expect(getTimezone()).toBe("Pacific/Auckland");
+		});
+
+		it.each([
+			["unavailable", undefined],
+			["invalid", "Not/AZone"],
+		])("should return UTC when TZ not set and the operating system time zone is %s", (_name, systemTimezone) => {
+			delete process.env.TZ;
+			stubSystemTimezone(systemTimezone);
 			expect(getTimezone()).toBe("UTC");
+		});
+
+		it("should prefer TZ over the operating system time zone", () => {
+			process.env.TZ = "Europe/Berlin";
+			stubSystemTimezone("Pacific/Auckland");
+			expect(getTimezone()).toBe("Europe/Berlin");
 		});
 
 		it("should handle Europe/Berlin timezone", () => {

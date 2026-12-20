@@ -24,6 +24,7 @@ import {
 } from "../services/settings-service.js";
 import type { AuthUser } from "../types/fastify.js";
 import { parseBoolEnv, parseIntEnv } from "../utils/env-parsing.js";
+import { getTimezone } from "../utils/scheduler-utils.js";
 
 export { sendShoutrrrNotification } from "../services/notifications/shoutrrr.js";
 export type { UserSettings } from "../services/settings-service.js";
@@ -180,7 +181,7 @@ export async function settingsRoutes(app: FastifyInstance) {
 			return reply.send({
 				timezone: settings.timezone ?? "",
 				availableTimezones: getAvailableTimezones(),
-				serverTimezone: process.env.TZ || "UTC",
+				serverTimezone: getTimezone(),
 				// User notification settings (from DB)
 				emailEnabled: settings.emailEnabled,
 				notificationEmail: settings.notificationEmail ?? "",

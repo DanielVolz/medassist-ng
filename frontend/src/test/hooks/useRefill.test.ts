@@ -353,18 +353,6 @@ describe("useRefill", () => {
 			}
 		);
 
-		it("does not wait for the silent reload", async () => {
-			const loadMeds = vi.fn().mockReturnValue(new Promise<void>(() => {}));
-			const { result } = await submitWithOutcome(
-				() => mockFetch().mockResolvedValueOnce({ ok: false, status: 503 }),
-				loadMeds
-			);
-
-			expect(loadMeds).toHaveBeenCalledWith({ silent: true });
-			expect(result.current.refillSaving).toBe(false);
-			expect(result.current.refillError).toBe("refill.errors.unknown");
-		});
-
 		it("keeps the warning when the remaining prescription refills are capped automatically", async () => {
 			const { result } = await submitWithOutcome(() => mockFetch().mockRejectedValueOnce(new Error("offline")));
 
@@ -647,6 +635,106 @@ describe("useRefill", () => {
 					await pending();
 				});
 
+				expect(result.current.refillSaving).toBe(false);
+				act(() => result.current.openEditStockModal(bottleMed, coverage));
+				expect(result.current.showEditStockModal).toBe(true);
+			});
+		});
+
+		describe("stock reload after an unknown outcome", () => {
+			const bottleMed = createRefillMedication({
+				id: 5,
+				packageType: "bottle",
+				totalPills: 120,
+				looseTablets: 120,
+			});
+			const coverage = { all: [] as Coverage[] };
+			const patchCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
+
+			const outcomes: [string, (request: ReturnType<typeof deferFetch>) => void][] = [
+				["a 500 response", (request) => request.resolve({ ok: false, status: 500 })],
+				["a 503 response", (request) => request.resolve({ ok: false, status: 503 })],
+				["a network failure", (request) => request.reject(new Error("offline"))],
+			];
+
+			it.each(
+				outcomes.flatMap(([name, settle]) =>
+					[false, true].map((dismissed): [string, boolean, typeof settle] => [name, dismissed, settle])
+				)
+			)(
+				"reports the outcome at once but keeps the lock until the silent reload has finished after %s (dialog dismissed: %s)",
+				async (_name, dismissed, settle) => {
+					const reload = deferred<void>();
+					const loadMeds = vi.fn(() => reload.promise);
+					const { result, request, pending } = startRefill(loadMeds);
+					if (dismissed) act(() => result.current.closeRefillModal());
+					let settled = false;
+
+					await act(async () => {
+						settle(request);
+						void pending().then(() => {
+							settled = true;
+						});
+					});
+
+					// The user hears about the unknown outcome while the stock is still the one from before.
+					expect(loadMeds).toHaveBeenCalledTimes(1);
+					expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+					expect(settled).toBe(false);
+					if (dismissed) {
+						expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+						expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
+						expect(result.current.refillError).toBeNull();
+					} else {
+						expect(result.current.refillError).toBe("refill.errors.unknown");
+						expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+					}
+					expect(result.current.refillSaving).toBe(true);
+
+					// Neither dialog can be opened and neither mutation can be sent from the old baseline.
+					act(() => result.current.openEditStockModal(bottleMed, coverage));
+					expect(result.current.showEditStockModal).toBe(false);
+					if (dismissed) {
+						act(() => result.current.openRefillModal());
+						expect(result.current.showRefillModal).toBe(false);
+					}
+					await act(async () => {
+						await result.current.submitStockCorrection(5, bottleMed, reloadDone());
+						await result.current.submitRefill(1, reloadDone());
+					});
+					expect(patchCalls()).toBe(0);
+					expect(postCalls()).toBe(1);
+
+					await act(async () => {
+						reload.resolve();
+						await pending();
+					});
+
+					expect(settled).toBe(true);
+					expect(result.current.refillSaving).toBe(false);
+					// The history is never reloaded after an unknown outcome.
+					expect(authFetchMock).toHaveBeenCalledTimes(1);
+					act(() => result.current.openEditStockModal(bottleMed, coverage));
+					expect(result.current.showEditStockModal).toBe(true);
+				}
+			);
+
+			it("releases the lock when the silent reload fails", async () => {
+				const reload = deferred<void>();
+				const { result, request, pending } = startRefill(vi.fn(() => reload.promise));
+
+				await act(async () => {
+					request.resolve({ ok: false, status: 503 });
+					await Promise.resolve();
+				});
+				expect(result.current.refillSaving).toBe(true);
+
+				await act(async () => {
+					reload.reject(new Error("reload failed"));
+					await pending().catch(() => {});
+				});
+
+				expect(result.current.refillError).toBe("refill.errors.unknown");
 				expect(result.current.refillSaving).toBe(false);
 				act(() => result.current.openEditStockModal(bottleMed, coverage));
 				expect(result.current.showEditStockModal).toBe(true);

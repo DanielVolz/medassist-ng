@@ -221,9 +221,11 @@ export function useRefill(): UseRefillReturn {
 						});
 					}
 					// The request may have been stored, and the endpoint has no idempotency key, so nothing is
-					// retried. Refresh the stock in the background without claiming anything about the result.
-					void loadMeds({ silent: true });
+					// retried. The user hears about the unknown outcome right away. The lock is still held until the
+					// silent reload has finished, so a correction can never be computed from the stock from before a
+					// refill that was stored after all. The reload says nothing about the result.
 					reportFailure(t("refill.errors.unknown"));
+					await loadMeds({ silent: true });
 					return;
 				}
 				if (!res.ok) {

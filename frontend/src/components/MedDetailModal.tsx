@@ -1252,7 +1252,7 @@ export function MedDetailModal({
 					<AppButton type="button" tone="secondary" onClick={onClose}>
 						{t("common.close")}
 					</AppButton>
-					<AppButton type="button" tone="success" onClick={onOpenRefillModal}>
+					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={refillSaving}>
 						{t("refill.button")}
 					</AppButton>
 					{onOpenMedicationEdit && (
@@ -1275,6 +1275,7 @@ export function MedDetailModal({
 								size="input-sm"
 								variant="filled"
 								onClick={onOpenEditStockModal}
+								disabled={editStockSaving}
 								aria-label={t("editStock.buttonLabel")}
 							>
 								<FilePenLine size={18} aria-hidden="true" />

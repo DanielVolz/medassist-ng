@@ -1050,8 +1050,7 @@
     "title": "Refill",
     "errors": {
       "failed": "Refill could not be saved. Please try again.",
-      "unknown": "The refill could not be confirmed, so it is unclear whether it was saved. The stock was refreshed. Check it (and the refill history after reopening this medication) before trying again to avoid recording the refill twice.",
-      "unknownRefreshFailed": "The refill could not be confirmed, so it is unclear whether it was saved, and the stock could not be refreshed. Reload the app and check the stock and the refill history before trying again to avoid recording the refill twice.",
+      "unknown": "The refill could not be confirmed, so it is unclear whether it was saved. Check this medication's stock and refill history before trying again to avoid recording the refill twice.",
       "conflict": "The medication changed or no prescription refills are left. Reload and try again."
     },
     "packs": "Packs to add",

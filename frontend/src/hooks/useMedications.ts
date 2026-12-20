@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useAuth } from "../components/Auth";
 import type { Medication } from "../types";
 import { log } from "../utils/logger";
@@ -11,8 +11,7 @@ export interface UseMedicationsReturn {
 	setSaving: React.Dispatch<React.SetStateAction<boolean>>;
 	uploadingImage: boolean;
 	clearMedicationsState: () => void;
-	/** Resolves true when this request's response was applied, false when it failed or a newer request replaced it. */
-	loadMeds: (options?: { silent?: boolean }) => Promise<boolean>;
+	loadMeds: (options?: { silent?: boolean }) => Promise<void>;
 	deleteMed: (id: number, editingId: number | null, resetForm: () => void) => Promise<void>;
 	uploadMedImage: (medId: number, file: File) => Promise<void>;
 	deleteMedImage: (medId: number) => Promise<void>;
@@ -29,13 +28,7 @@ export function useMedications(): UseMedicationsReturn {
 	const [saving, setSaving] = useState(false);
 	const [uploadingImage, setUploadingImage] = useState(false);
 
-	// Identifies the latest medication load. Only that request may write the list or the loading flag, so a
-	// slow earlier response cannot replace newer stock, and a response that arrives after the state was
-	// cleared (for example by logging out) is dropped.
-	const loadRequestRef = useRef(0);
-
 	const clearMedicationsState = useCallback(() => {
-		loadRequestRef.current += 1;
 		setMeds([]);
 		setLoading(false);
 		setSaving(false);
@@ -43,10 +36,7 @@ export function useMedications(): UseMedicationsReturn {
 	}, []);
 
 	const loadMeds = useCallback(
-		async ({ silent = false }: { silent?: boolean } = {}): Promise<boolean> => {
-			loadRequestRef.current += 1;
-			const request = loadRequestRef.current;
-			const isLatest = () => loadRequestRef.current === request;
+		async ({ silent = false }: { silent?: boolean } = {}) => {
 			if (!silent) setLoading(true);
 
 			try {
@@ -56,16 +46,12 @@ export function useMedications(): UseMedicationsReturn {
 				}
 
 				const data = await res.json();
-				if (!isLatest()) return false;
 				setMeds(Array.isArray(data) ? data : []);
-				return true;
 			} catch (error: unknown) {
 				log.warn("[useMedications] load medications failed", { error: getErrorMessage(error) });
-				if (isLatest() && !silent) setMeds([]);
-				return false;
+				if (!silent) setMeds([]);
 			} finally {
-				// A silent latest request also ends the loading flag an older visible load left behind.
-				if (isLatest()) setLoading(false);
+				if (!silent) setLoading(false);
 			}
 		},
 		[authFetch]

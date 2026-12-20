@@ -658,6 +658,20 @@ describe("MedDetailModal actions", () => {
 		expect(onOpenEditStockModal).toHaveBeenCalledTimes(1);
 	});
 
+	it("disables the refill opener while a refill is saving", () => {
+		render(<MedDetailModal {...defaultProps} refillSaving={true} />);
+
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeEnabled();
+	});
+
+	it("disables the correction opener while a stock correction is saving", () => {
+		render(<MedDetailModal {...defaultProps} editStockSaving={true} />);
+
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeEnabled();
+	});
+
 	it("does not render export calendar button when no blisters exist", () => {
 		const medWithoutBlisters: Medication = {
 			...mockMedication,

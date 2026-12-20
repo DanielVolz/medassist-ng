@@ -3,11 +3,13 @@ import { getDeliveryError } from "../services/notifications/delivery-result.js";
 import { normalizeDateTime } from "../utils/date-time.js";
 import {
 	buildDoseId,
+	collapseToEffectiveDoseRows,
 	getDoseDayKeyInTimezone,
 	getDoseIdLookupForms,
 	getTodayDoseDayKeys,
 	isFutureDoseDay,
 	parseDoseId,
+	pickEffectiveDoseRow,
 } from "../utils/dose-id.js";
 import { escapeHtml, toHtmlText } from "../utils/html.js";
 
@@ -69,6 +71,47 @@ describe("shared backend utility regressions", () => {
 			expect(getDoseIdLookupForms(legacy)).toHaveLength(formCount);
 			expect(getDoseIdLookupForms(canonical)[0]).toBe(canonical);
 			expect(getDoseIdLookupForms(legacy)).toEqual(getDoseIdLookupForms(canonical));
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("picks the effective row of a dose independent of the row order: taken, then canonical", () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const canonicalId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			const legacyId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const takenLegacy = { doseId: legacyId, dismissed: false };
+			const takenCanonical = { doseId: canonicalId, dismissed: false };
+			const skippedLegacy = { doseId: legacyId, dismissed: true };
+			const skippedCanonical = { doseId: canonicalId, dismissed: true };
+
+			expect(pickEffectiveDoseRow([takenLegacy, takenCanonical])).toBe(takenCanonical);
+			expect(pickEffectiveDoseRow([takenCanonical, takenLegacy])).toBe(takenCanonical);
+			expect(pickEffectiveDoseRow([skippedCanonical, takenLegacy])).toBe(takenLegacy);
+			expect(pickEffectiveDoseRow([skippedLegacy, skippedCanonical])).toBe(skippedCanonical);
+			expect(pickEffectiveDoseRow([skippedCanonical, skippedLegacy])).toBe(skippedCanonical);
+			expect(pickEffectiveDoseRow([])).toBeUndefined();
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("collapses rows to one effective row per logical dose and keeps other doses apart", () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const canonicalId = (suffix: string) => `7-0-${Date.UTC(2026, 11, 19)}${suffix}`;
+			const legacyId = (suffix: string) => `7-0-${new Date(2026, 11, 19).getTime()}${suffix}`;
+			const anaLegacy = { doseId: legacyId("-Ana"), dismissed: false };
+			const anaCanonical = { doseId: canonicalId("-Ana"), dismissed: false };
+			const ben = { doseId: canonicalId("-Ben"), dismissed: false };
+
+			expect(collapseToEffectiveDoseRows([anaLegacy, ben, anaCanonical])).toEqual([anaCanonical, ben]);
+			expect(collapseToEffectiveDoseRows([])).toEqual([]);
 		} finally {
 			if (originalTimezone === undefined) delete process.env.TZ;
 			else process.env.TZ = originalTimezone;

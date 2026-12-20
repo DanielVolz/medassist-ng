@@ -1,5 +1,5 @@
 import type { doseTracking, medications } from "../db/schema.js";
-import { parseDoseId } from "../utils/dose-id.js";
+import { collapseToEffectiveDoseRows, parseDoseId } from "../utils/dose-id.js";
 import { isAmountBasedPackageType } from "../utils/package-profiles.js";
 import {
 	countScheduledOccurrencesInRange,
@@ -61,7 +61,9 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 	const schedule = normalizeMedicationSchedule(medication);
 	const intakes = schedule.intakes;
 
-	const relevantDoses = doses.filter((dose) => !dose.dismissed);
+	// A legacy and a canonical row can both exist for one dose; the effective row alone consumes stock, and a
+	// skipped dose consumes nothing.
+	const relevantDoses = collapseToEffectiveDoseRows(doses).filter((dose) => !dose.dismissed);
 	const stockCorrectionCutoff = medication.lastStockCorrectionAt
 		? new Date(medication.lastStockCorrectionAt).getTime()
 		: 0;

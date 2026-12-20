@@ -137,6 +137,7 @@ describe("computeMedicationCurrentStock", () => {
 	it("counts manual doses only for their intake, on or after its start date, and after corrections", () => {
 		const march11 = new Date("2026-03-11T00:00:00.000Z").getTime();
 		const march12 = new Date("2026-03-12T00:00:00.000Z").getTime();
+		const march13 = new Date("2026-03-13T00:00:00.000Z").getTime();
 		const correctionAt = new Date("2026-03-12T10:00:00.000Z");
 		const currentStock = computeMedicationCurrentStock({
 			medication: medication({
@@ -150,7 +151,7 @@ describe("computeMedicationCurrentStock", () => {
 			doses: [
 				dose({ doseId: buildDoseId(7, 0, march11), takenAt: new Date("2026-03-12T11:00:00.000Z") }),
 				dose({ id: 2, doseId: buildDoseId(7, 0, march12), takenAt: correctionAt }),
-				dose({ id: 3, doseId: buildDoseId(7, 0, march12), takenAt: new Date("2026-03-12T11:00:00.000Z") }),
+				dose({ id: 3, doseId: buildDoseId(7, 0, march13), takenAt: new Date("2026-03-12T11:00:00.000Z") }),
 				dose({ id: 4, doseId: buildDoseId(7, 1, march12), takenAt: new Date("2026-03-12T11:00:00.000Z") }),
 				dose({ id: 5, doseId: buildDoseId(7, 0, march12), dismissed: true }),
 			],
@@ -296,5 +297,89 @@ describe("groupDosesByMedication", () => {
 		expect(grouped.get(7)).toEqual([first, second]);
 		expect(grouped.get(8)).toEqual([other]);
 		expect(grouped.size).toBe(2);
+	});
+});
+
+describe("one dose stored under the legacy and the canonical ID", () => {
+	const originalTimezone = process.env.TZ;
+
+	// Both forms can only coexist on a non-UTC server, where the legacy ID carries local midnight.
+	beforeEach(() => {
+		process.env.TZ = "Europe/Berlin";
+	});
+
+	afterEach(() => {
+		if (originalTimezone === undefined) {
+			delete process.env.TZ;
+		} else {
+			process.env.TZ = originalTimezone;
+		}
+	});
+
+	const canonicalDoseId = (suffix = "") => `7-0-${Date.UTC(2026, 2, 12)}${suffix}`;
+	const legacyDoseId = (suffix = "") => `7-0-${new Date(2026, 2, 12).getTime()}${suffix}`;
+	const beforeIntakeStartMs = new Date("2026-03-09T12:00:00.000Z").getTime();
+
+	function stockOf(doses: DoseRow[], mode: "automatic" | "manual", overrides: Partial<MedicationRow> = {}) {
+		return computeMedicationCurrentStockRaw({
+			medication: medication(overrides),
+			doses,
+			stockCalculationMode: mode,
+			nowMs: beforeIntakeStartMs,
+		});
+	}
+
+	it("builds a legacy ID that differs from the canonical one on this server", () => {
+		expect(legacyDoseId()).not.toBe(canonicalDoseId());
+	});
+
+	it.each(["automatic", "manual"] as const)("counts a dose taken under both forms once in %s mode", (mode) => {
+		const both = [dose({ id: 1, doseId: legacyDoseId() }), dose({ id: 2, doseId: canonicalDoseId() })];
+
+		expect(stockOf(both, mode)).toBe(9);
+		expect(stockOf([...both].reverse(), mode)).toBe(9);
+	});
+
+	it.each(["automatic", "manual"] as const)("keeps the stock of a dose stored under one form in %s mode", (mode) => {
+		expect(stockOf([dose({ id: 1, doseId: legacyDoseId() })], mode)).toBe(9);
+		expect(stockOf([dose({ id: 2, doseId: canonicalDoseId() })], mode)).toBe(9);
+	});
+
+	it("lets a taken row win over a skipped sibling and ignores a dose skipped under both forms", () => {
+		const takenLegacy = dose({ id: 1, doseId: legacyDoseId() });
+		const skippedCanonical = dose({ id: 2, doseId: canonicalDoseId(), dismissed: true });
+		const skippedLegacy = dose({ id: 3, doseId: legacyDoseId(), dismissed: true });
+
+		expect(stockOf([skippedCanonical, takenLegacy], "manual")).toBe(9);
+		expect(stockOf([skippedLegacy, skippedCanonical], "manual")).toBe(10);
+	});
+
+	it("counts doses of different people on the same day separately", () => {
+		const doses = [
+			dose({ id: 1, doseId: legacyDoseId("-Ana") }),
+			dose({ id: 2, doseId: canonicalDoseId("-Ana") }),
+			dose({ id: 3, doseId: legacyDoseId("-Ben") }),
+			dose({ id: 4, doseId: canonicalDoseId("-Ben") }),
+		];
+
+		expect(stockOf(doses, "manual")).toBe(8);
+	});
+
+	it("compares the correction baseline with the takenAt of the effective canonical row, in any row order", () => {
+		const correctionAt = new Date("2026-03-12T12:00:00.000Z");
+		const beforeCorrection = new Date("2026-03-12T08:00:00.000Z");
+		const afterCorrection = new Date("2026-03-12T14:00:00.000Z");
+		const stockAfterCorrection = (canonicalTakenAt: Date, legacyTakenAt: Date, legacyFirst: boolean) => {
+			const canonical = dose({ id: 1, doseId: canonicalDoseId(), takenAt: canonicalTakenAt });
+			const legacy = dose({ id: 2, doseId: legacyDoseId(), takenAt: legacyTakenAt });
+			return stockOf(legacyFirst ? [legacy, canonical] : [canonical, legacy], "manual", {
+				lastStockCorrectionAt: correctionAt,
+			});
+		};
+
+		expect(stockAfterCorrection(beforeCorrection, afterCorrection, true)).toBe(10);
+		expect(stockAfterCorrection(beforeCorrection, afterCorrection, false)).toBe(10);
+		expect(stockAfterCorrection(afterCorrection, beforeCorrection, true)).toBe(9);
+		expect(stockAfterCorrection(afterCorrection, beforeCorrection, false)).toBe(9);
 	});
 });

@@ -7,6 +7,7 @@ import {
 	getTodayDoseDayKeys,
 	isFutureDoseDay,
 	parseDoseId,
+	pickEffectiveDoseRow,
 	type TodayDoseDayKeys,
 } from "../utils/dose-id.js";
 import { getEffectiveTimezone, normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
@@ -91,14 +92,6 @@ export async function findDoseTrackingRows(
 export async function hasAsNeededAnchorForDoses(userId: number, doseIds: string[]): Promise<boolean> {
 	const lookupForms = doseIds.flatMap(getDoseIdLookupForms);
 	return (await getAsNeededAnchorDoseIds(db, userId, lookupForms)).size > 0;
-}
-
-/**
- * The single state a dose has when several rows exist for it (for example a legacy and a canonical row): a taken
- * row wins over a skipped one, otherwise the first row in lookup order (canonical first) decides.
- */
-export function pickEffectiveDoseRow<T extends { dismissed: boolean | null }>(rows: T[]): T | undefined {
-	return rows.find((row) => !row.dismissed) ?? rows[0];
 }
 
 async function findDoseTrackingRow(

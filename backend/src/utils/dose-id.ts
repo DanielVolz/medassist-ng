@@ -68,6 +68,35 @@ export function getDoseIdLookupForms(doseId: string): string[] {
 	return legacyDoseId === canonicalDoseId ? [canonicalDoseId] : [canonicalDoseId, legacyDoseId];
 }
 
+type DoseRowCandidate = { doseId: string; dismissed: boolean | null };
+
+/**
+ * The single state a dose has when several rows exist for it (for example a legacy and a canonical row): a taken
+ * row wins over a skipped one, and within the same state the canonical-ID row wins over a legacy sibling. The
+ * result does not depend on the order of `rows`. Rows of different doses must not be mixed.
+ */
+export function pickEffectiveDoseRow<T extends DoseRowCandidate>(rows: T[]): T | undefined {
+	const isCanonicalRow = (row: T) => row.doseId === canonicalizeDoseId(row.doseId);
+	return (
+		rows.find((row) => !row.dismissed && isCanonicalRow(row)) ??
+		rows.find((row) => !row.dismissed) ??
+		rows.find(isCanonicalRow) ??
+		rows[0]
+	);
+}
+
+/** Reduces rows to one effective row per logical dose, so a dose stored under both ID forms is counted once. */
+export function collapseToEffectiveDoseRows<T extends DoseRowCandidate>(rows: T[]): T[] {
+	const rowsByCanonicalDoseId = new Map<string, T[]>();
+	for (const row of rows) {
+		const canonicalDoseId = canonicalizeDoseId(row.doseId);
+		const doseRows = rowsByCanonicalDoseId.get(canonicalDoseId) ?? [];
+		doseRows.push(row);
+		rowsByCanonicalDoseId.set(canonicalDoseId, doseRows);
+	}
+	return [...rowsByCanonicalDoseId.values()].flatMap((doseRows) => pickEffectiveDoseRow(doseRows) ?? []);
+}
+
 const dayKeyFormatters = new Map<string, Intl.DateTimeFormat>();
 
 function getDayKeyFormatter(timezone: string): Intl.DateTimeFormat {

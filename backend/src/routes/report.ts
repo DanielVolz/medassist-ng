@@ -14,7 +14,7 @@ import { asNeededIntakeEvents, doseTracking, intakeJournal, medications, refillH
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
-import { loadUserTimezone, pickEffectiveDoseRow } from "../services/dose-tracking-service.js";
+import { loadUserTimezone } from "../services/dose-tracking-service.js";
 import type { AuthUser } from "../types/fastify.js";
 import {
 	buildDoseDateRange,
@@ -23,6 +23,7 @@ import {
 	isDoseWithinDateRange,
 	parseCalendarDayKeyMs,
 	parseDoseId,
+	pickEffectiveDoseRow,
 } from "../utils/dose-id.js";
 import {
 	applyOpenApiRouteStandards,
@@ -386,9 +387,7 @@ export async function reportRoutes(app: FastifyInstance) {
 				}[]
 			>();
 			const filteredDoseTrackingIds: number[] = [];
-			for (const [canonicalDoseId, rows] of rowsByCanonicalDoseId) {
-				// Canonical row first, like the lookup order everywhere else, so ties resolve the same way.
-				rows.sort((a, b) => Number(b.doseId === canonicalDoseId) - Number(a.doseId === canonicalDoseId));
+			for (const rows of rowsByCanonicalDoseId.values()) {
 				const effective = pickEffectiveDoseRow(rows);
 				if (!effective) continue;
 				const medId = Number.parseInt(effective.doseId.split("-")[0], 10);

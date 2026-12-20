@@ -2,9 +2,9 @@ import { type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
 import { asNeededIntakeEvents, doseTracking, intakeJournal, medications } from "../db/schema.js";
-import { getDoseIdLookupForms, type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
+import { getDoseIdLookupForms, type ParsedDoseId, parseDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import { normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
-import { type DoseTrackingSource, pickEffectiveDoseRow } from "./dose-tracking-service.js";
+import type { DoseTrackingSource } from "./dose-tracking-service.js";
 
 type MedicationTimingRow = {
 	id: number;
@@ -215,7 +215,6 @@ export async function resolveTrackedDoseEventForUser(
 				isNull(asNeededIntakeEvents.id)
 			)
 		);
-	matchingEvents.sort((a, b) => lookupForms.indexOf(a.doseId) - lookupForms.indexOf(b.doseId));
 	const event = pickEffectiveDoseRow(matchingEvents);
 	if (!event) {
 		return null;

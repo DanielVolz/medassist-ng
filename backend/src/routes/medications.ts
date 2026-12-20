@@ -19,13 +19,12 @@ import { computeMedicationCurrentStockRaw, floorToStockMilli } from "../services
 import {
 	findDoseTrackingRows,
 	hasAsNeededAnchorForDoses,
-	pickEffectiveDoseRow,
 	removeDuplicateDoseRows,
 } from "../services/dose-tracking-service.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
-import { getDoseIdLookupForms } from "../utils/dose-id.js";
+import { getDoseIdLookupForms, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import {
 	ALLOWED_IMAGE_MIME_TYPES,
 	removeImageFiles,

@@ -74,7 +74,7 @@ function setClock(serverTimezone: string, now: string) {
 	vi.setSystemTime(new Date(now));
 }
 
-async function insertMedication(startTimes: string[]) {
+async function insertMedication(startTimes: string[], medicationId = MEDICATION_ID, packCount = 10) {
 	const intakes = startTimes.map((time) => ({
 		usage: 1,
 		every: 1,
@@ -87,8 +87,8 @@ async function insertMedication(startTimes: string[]) {
 			id, user_id, name, medication_form, package_type,
 			pack_count, blisters_per_pack, pills_per_blister, loose_tablets, stock_adjustment,
 			usage_json, every_json, start_json, intakes_json, intake_reminders_enabled
-		) VALUES (?, ?, 'Identity Med', 'tablet', 'blister', 10, 1, 10, 10, 0, '[]', '[]', '[]', ?, 1)`,
-		args: [MEDICATION_ID, USER_ID, JSON.stringify(intakes)],
+		) VALUES (?, ?, 'Identity Med', 'tablet', 'blister', ?, 1, 10, 10, 0, '[]', '[]', '[]', ?, 1)`,
+		args: [medicationId, USER_ID, packCount, JSON.stringify(intakes)],
 	});
 }
 
@@ -498,6 +498,64 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 			await runCheck({ ...pushSettings, timezone: "Europe/Berlin" });
 
 			expect(sendPushNotificationMock).not.toHaveBeenCalled();
+		});
+	});
+
+	// A medication holds at most 12 intakes, so 25 medications give 300 candidate doses and, with a legacy form each,
+	// 600 lookup forms: more than one chunk of 500. The doses of the last medications sit in the second chunk, so a
+	// boundary error there would lose a handled dose.
+	describe("more candidate doses than one lookup chunk", () => {
+		const firstMedicationId = 100;
+		const medicationCount = 25;
+		const intakesPerMedication = 12;
+		const candidateCount = medicationCount * intakesPerMedication;
+		const dayKey = Date.UTC(2026, 11, 20);
+		const canonicalId = (medicationId: number, intakeIndex: number) => `${medicationId}-${intakeIndex}-${dayKey}`;
+		const legacyId = (medicationId: number, intakeIndex: number) =>
+			`${medicationId}-${intakeIndex}-${new Date(2026, 11, 20).getTime()}`;
+		// Candidate number 252 is the first dose of the 22nd medication; its lookup forms start at index 504.
+		const skippedCanonical = canonicalId(121, 0);
+		// Evaluated after the server time zone is set, like legacyDoseId.
+		const takenLegacy = () => legacyId(124, 11);
+
+		async function insertMedications(startTime: string) {
+			for (let offset = 0; offset < medicationCount; offset += 1) {
+				await insertMedication(
+					Array.from({ length: intakesPerMedication }, () => startTime),
+					firstMedicationId + offset,
+					100
+				);
+			}
+			await insertDose(skippedCanonical, "skipped");
+			await insertDose(takenLegacy(), "taken", "2026-12-19T23:30:00.000Z");
+		}
+
+		beforeEach(() => {
+			setClock("Europe/Berlin", "2026-12-20T12:00:00.000Z");
+			expect(legacyId(124, 11)).not.toBe(canonicalId(124, 11));
+		});
+
+		it("does not insert a second row for doses handled in the second chunk when auto-marking", async () => {
+			await insertMedications("00:30");
+
+			const logger = await runCheck({ timezone: "Europe/Berlin" });
+
+			const rows = await readDoseRows();
+			expect(rows).toHaveLength(candidateCount);
+			expect(rows.filter((row) => row.takenSource === "manual").map((row) => row.doseId)).toEqual(
+				[skippedCanonical, takenLegacy()].sort()
+			);
+			expect(logger.error).not.toHaveBeenCalled();
+		});
+
+		it("suppresses reminders for doses handled in the second chunk and keeps the others", async () => {
+			await insertMedications("13:10");
+			await runCheck({ ...pushSettings, timezone: "Europe/Berlin" });
+
+			expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
+			const message = String(sendPushNotificationMock.mock.calls[0][2]);
+			const reminderLines = message.split("\n").filter((line) => line.startsWith("•"));
+			expect(reminderLines).toHaveLength(candidateCount - 2);
 		});
 	});
 });

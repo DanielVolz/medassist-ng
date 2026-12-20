@@ -62,6 +62,7 @@ const defaultProps = {
 	fieldErrors: {},
 	saving: false,
 	saveBlocked: false,
+	onRetryRefresh: vi.fn(async () => "applied" as const),
 	formSaved: false,
 	formChanged: false,
 	hasValidationErrors: false,
@@ -472,9 +473,13 @@ describe("MobileEditModal", () => {
 		const saveBtn = () => document.querySelector('button[type="submit"]') as HTMLButtonElement;
 		expect(saveBtn()).toBeDisabled();
 		expect(document.querySelector("form")).toBeInTheDocument();
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.message");
+		fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+		expect(defaultProps.onRetryRefresh).toHaveBeenCalledTimes(1);
 
 		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
 		expect(saveBtn()).toBeEnabled();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
 	it("keeps save available when validation errors need correction", () => {

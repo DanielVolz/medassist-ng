@@ -2611,6 +2611,7 @@ export function MedicationsPage() {
 						fieldErrors={fieldErrors}
 						saving={saving}
 						saveBlocked={saveBlocked}
+						onRetryRefresh={() => loadMeds({ silent: true })}
 						formSaved={formSaved}
 						formChanged={formChanged}
 						hasValidationErrors={hasValidationErrors}

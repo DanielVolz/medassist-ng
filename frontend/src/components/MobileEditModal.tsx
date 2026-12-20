@@ -13,6 +13,7 @@ import {
 	hasMedicationWeekdaySelectionError,
 	MEDICATION_FORM_FIELD_LIMITS,
 } from "../hooks/medicationFormModel";
+import type { MedicationLoadResult } from "../hooks/useMedications";
 import type {
 	DoseUnit,
 	FieldErrors,
@@ -51,6 +52,7 @@ import type { MedicationEnrichmentViewModel } from "./MedicationEnrichmentSectio
 import { MedicationEnrichmentSection } from "./MedicationEnrichmentSection";
 import classes from "./MobileEditModal.module.css";
 import formClasses from "./medications/MedicationForm.module.css";
+import { StockRefreshFailedNotice } from "./StockRefreshFailedNotice";
 
 const MOBILE_TAB_ORDER = ["general", "stock", "schedule", "prescription"] as const;
 type MobileTab = (typeof MOBILE_TAB_ORDER)[number];
@@ -109,8 +111,10 @@ export interface MobileEditModalProps {
 	onMedicationEnrichmentPackageApply?: (option: MedicationEnrichmentPackageOption) => void;
 	fieldErrors: FieldErrors;
 	saving: boolean;
-	// Saving an existing medication waits while the medication list is outdated (see MedicationsPage).
+	// Saving an existing medication waits while the medication list is outdated (see MedicationsPage). The
+	// page-level notice sits behind this dialog, so the dialog offers the retry itself.
 	saveBlocked: boolean;
+	onRetryRefresh: () => Promise<MedicationLoadResult>;
 	formSaved: boolean;
 	formChanged: boolean;
 	hasValidationErrors: boolean;
@@ -172,6 +176,7 @@ export function MobileEditModal({
 	fieldErrors,
 	saving,
 	saveBlocked,
+	onRetryRefresh,
 	formSaved,
 	formChanged,
 	hasValidationErrors,
@@ -499,6 +504,7 @@ export function MobileEditModal({
 					onSaveMedication(e);
 				}}
 			>
+				{saveBlocked && <StockRefreshFailedNotice onRetry={onRetryRefresh} />}
 				<div className={classes.tabList} role="tablist" aria-label={t("form.sections.ariaLabel")} ref={tabStripRef}>
 					{MOBILE_TAB_ORDER.map((tab) => (
 						<button

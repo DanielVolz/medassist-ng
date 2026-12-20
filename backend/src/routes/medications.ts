@@ -1112,23 +1112,19 @@ export async function medicationRoutes(app: FastifyInstance) {
 
 							await removeDuplicateDoseRows({ userId, keepRowId: dose.id, removeRowIds: duplicateRowIds });
 
-							// A row may already exist for the target dose (for example a legacy and a canonical row
-							// for the same day); the unique (user, dose ID) index allows only one. Keep the taken one.
-							if (collidingRows.length > 0) {
-								const migratingRowWins = !dose.dismissed && collidingRows.every((row) => row.dismissed);
-								if (!migratingRowWins) {
-									await removeDuplicateDoseRows({
-										userId,
-										keepRowId: pickEffectiveDoseRow(collidingRows)?.id ?? null,
-										removeRowIds: [dose.id],
-									});
-									return;
-								}
+							// Rows may already exist for the target dose (for example a legacy and a canonical row for the same
+							// day); the unique (user, dose ID) index allows one per ID and stock counts a dose once. Reconcile
+							// all of them around one winner: the migrating row beats only skipped rows, otherwise the
+							// effective target row stays and a taken row wins.
+							const effectiveTargetRow = pickEffectiveDoseRow(collidingRows);
+							if (effectiveTargetRow) {
+								const winnerRow = !dose.dismissed && effectiveTargetRow.dismissed ? dose : effectiveTargetRow;
 								await removeDuplicateDoseRows({
 									userId,
-									keepRowId: dose.id,
-									removeRowIds: collidingRows.map((row) => row.id),
+									keepRowId: winnerRow.id,
+									removeRowIds: [dose, ...collidingRows].filter((row) => row.id !== winnerRow.id).map((row) => row.id),
 								});
+								if (winnerRow !== dose) return;
 							}
 							await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
 						};

@@ -550,6 +550,105 @@ describe("Integration Tests", () => {
 			}
 		);
 
+		it.each([
+			[
+				"a taken canonical target row over a taken legacy sibling and the migrating row",
+				{ migrating: ["taken", null], canonical: ["taken", null], legacy: ["taken", null] },
+				{ form: "canonical", dismissed: 0, note: null },
+			],
+			[
+				"a taken legacy target row over a skipped canonical sibling",
+				{ migrating: ["taken", null], canonical: ["skipped", null], legacy: ["taken", null] },
+				{ form: "legacy", dismissed: 0, note: null },
+			],
+			[
+				"a taken migrating row over two skipped target rows",
+				{ migrating: ["taken", null], canonical: ["skipped", null], legacy: ["skipped", null] },
+				{ form: "canonical", dismissed: 0, note: null },
+			],
+			[
+				"a skipped migrating row and two skipped target rows",
+				{ migrating: ["skipped", null], canonical: ["skipped", null], legacy: ["skipped", null] },
+				{ form: "canonical", dismissed: 1, note: null },
+			],
+			[
+				"the note of the winning target row",
+				{
+					migrating: ["taken", "migrating note"],
+					canonical: ["taken", "winner note"],
+					legacy: ["taken", "sibling note"],
+				},
+				{ form: "canonical", dismissed: 0, note: "winner note" },
+			],
+			[
+				"the note of a removed target sibling when the winner has none",
+				{ migrating: ["taken", null], canonical: ["taken", null], legacy: ["taken", "sibling note"] },
+				{ form: "canonical", dismissed: 0, note: "sibling note" },
+			],
+		] as const)(
+			"should reconcile every row at the target when the target dose exists under both ID forms: %s",
+			async (_title, rows, expected) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Both Forms Target Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+						},
+					});
+					const medId = createRes.json().id;
+					const doseIdFor = (day: number, form: "legacy" | "canonical") =>
+						form === "legacy"
+							? `${medId}-0-${new Date(2025, 9, day).getTime()}`
+							: `${medId}-0-${Date.UTC(2025, 9, day)}`;
+					const specs = [
+						{ doseId: doseIdFor(17, "canonical"), state: rows.migrating[0], note: rows.migrating[1] },
+						{ doseId: doseIdFor(18, "canonical"), state: rows.canonical[0], note: rows.canonical[1] },
+						{ doseId: doseIdFor(18, "legacy"), state: rows.legacy[0], note: rows.legacy[1] },
+					];
+					for (const spec of specs) {
+						const inserted = await testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at) VALUES (999999999, ?, ?, ?) RETURNING id",
+							args: [spec.doseId, spec.state === "skipped" ? 1 : 0, spec.state === "skipped" ? 0 : 1_760_000_000],
+						});
+						if (spec.note === null) continue;
+						await testClient.execute({
+							sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, ?)",
+							args: [Number(inserted.rows[0].id), medId, spec.note],
+						});
+					}
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: {
+							name: "Both Forms Target Med",
+							blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }],
+						},
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const remaining = await testClient.execute({
+						sql: "SELECT d.dose_id, d.dismissed, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ?",
+						args: [`${medId}-%`],
+					});
+					expect(remaining.rows).toHaveLength(1);
+					expect(remaining.rows[0].dose_id).toBe(doseIdFor(18, expected.form));
+					expect(Number(remaining.rows[0].dismissed)).toBe(expected.dismissed);
+					expect(remaining.rows[0].note).toBe(expected.note);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
 		const everyWeek = (start: string) => ({ usage: 1, every: 7, start });
 		const monWed = {
 			usage: 1,

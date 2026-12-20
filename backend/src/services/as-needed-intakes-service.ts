@@ -225,15 +225,20 @@ export async function getActiveAsNeededStockEffectMilli(
 	return Number(row?.total ?? 0);
 }
 
-/** Active as-needed stock effect per medication of the user, as a query so a caller can read it in a snapshot. */
-export function selectActiveAsNeededStockEffects(database: Database, userId: number) {
+/**
+ * Active as-needed stock effect per medication of the user, as a query so a caller can read it in a snapshot.
+ * Pass medicationIds to keep the SQL restriction to those medications (indexed lookup); omit it for every medication.
+ */
+export function selectActiveAsNeededStockEffects(database: Database, userId: number, medicationIds?: number[]) {
+	const conditions = [eq(asNeededIntakeEvents.userId, userId), eq(asNeededIntakeEvents.status, "active")];
+	if (medicationIds) conditions.push(inArray(asNeededIntakeEvents.medicationId, medicationIds));
 	return database
 		.select({
 			medicationId: asNeededIntakeEvents.medicationId,
 			total: sql<number>`coalesce(sum(${asNeededIntakeEvents.stockEffectMilli}), 0)`,
 		})
 		.from(asNeededIntakeEvents)
-		.where(and(eq(asNeededIntakeEvents.userId, userId), eq(asNeededIntakeEvents.status, "active")))
+		.where(and(...conditions))
 		.groupBy(asNeededIntakeEvents.medicationId);
 }
 
@@ -247,9 +252,7 @@ export async function getActiveAsNeededStockEffectsMilli(
 	medicationIds: number[]
 ): Promise<Map<number, number>> {
 	if (medicationIds.length === 0) return new Map();
-	const requestedIds = new Set(medicationIds);
-	const rows = await selectActiveAsNeededStockEffects(database, userId);
-	return toStockEffectsMilliMap(rows.filter((row) => requestedIds.has(row.medicationId)));
+	return toStockEffectsMilliMap(await selectActiveAsNeededStockEffects(database, userId, medicationIds));
 }
 
 /** Dose-tracking IDs that anchor an as-needed intake of the user, as a query so a caller can read it in a snapshot. */

@@ -1355,6 +1355,55 @@ describe("useRefill", () => {
 			expectDialogsBlocked(result);
 		});
 
+		const requestsWithMethod = (method: string) =>
+			(global.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(([, init]) => init?.method === method);
+
+		it("does not send a second refill from the still-open dialog while the recovery reload has failed", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+			expect(result.current.refill.showRefillModal).toBe(true);
+			expect(result.current.refill.refillSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("does not send a stock correction from an already-open dialog while the list is outdated", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(requestsWithMethod("PATCH")).toHaveLength(0);
+			expect(result.current.refill.showEditStockModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("PATCH")).toHaveLength(1);
+		});
+
 		it("does not block the dialogs when the refill is rejected without a reload", async () => {
 			const { result, setServer } = await renderLoaded();
 			setServer(409, () => json([staleMed]));

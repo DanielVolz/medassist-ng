@@ -385,6 +385,46 @@ describe("App", () => {
 		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
 	});
 
+	it("shows the outdated-data notice outside the detail dialog and retries the medication load from it", async () => {
+		const loadMeds = vi.fn(async () => "applied");
+		appContextMock = { ...appContextMock, refreshFailed: true, loadMeds };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		expect(await screen.findAllByRole("alert")).toHaveLength(1);
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.title");
+
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+	});
+
+	it("shows no outdated-data notice while the data is current or the detail dialog shows its own", async () => {
+		const { unmount } = render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		unmount();
+
+		appContextMock = {
+			...appContextMock,
+			refreshFailed: true,
+			selectedMed: { id: 1, name: "Med", blisters: [], takenBy: [] },
+		};
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("navigates through all four mobile destinations and tracks the active route", async () => {
 		render(
 			<MemoryRouter initialEntries={["/dashboard"]}>

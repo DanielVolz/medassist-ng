@@ -8,6 +8,7 @@ import "./AppSurfaces.css";
 import { AppHeader } from "./components/AppHeader";
 import { AuthPage, AuthProvider, useAuth } from "./components/Auth";
 import { MobileBottomNavigation } from "./components/MobileBottomNavigation";
+import { StockRefreshFailedNotice } from "./components/StockRefreshFailedNotice";
 import {
 	AppProvider,
 	FeedbackProvider,
@@ -756,6 +757,13 @@ function AppContent() {
 				<Suspense fallback={null}>
 					<AboutModal isOpen={showAbout} onClose={closeAbout} />
 				</Suspense>
+			)}
+
+			{/* The detail modal shows this notice itself; everywhere else the stale list needs one outside it. */}
+			{refreshFailed && !selectedMed && (
+				<Box mt="md">
+					<StockRefreshFailedNotice onRetry={() => loadMeds({ silent: true })} />
+				</Box>
 			)}
 
 			<div ref={routeSwipeSurfaceRef} className={classes.routeSwipeSurface} data-testid="main-route-swipe-surface">

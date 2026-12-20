@@ -9,7 +9,7 @@
 /* biome-ignore-all lint/a11y/noLabelWithoutControl: modal uses label-styled wrappers with custom interactive rows */
 /* biome-ignore-all lint/style/noNestedTernary: stock/preview rendering keeps explicit branch mapping */
 
-import { ActionIcon, Alert, Stack } from "@mantine/core";
+import { ActionIcon, Alert } from "@mantine/core";
 import {
 	AlertTriangle,
 	Bell,
@@ -25,6 +25,7 @@ import {
 import { Fragment, type MouseEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useEscapeKey } from "../hooks/useEscapeKey";
+import type { MedicationLoadResult } from "../hooks/useMedications";
 import type { Coverage, Medication, RefillEntry, StockThresholds } from "../types";
 import {
 	allowsPillFormSelection,
@@ -60,6 +61,7 @@ import stepperClasses from "./FormNumberStepper.module.css";
 import { Lightbox } from "./Lightbox";
 import classes from "./MedDetailModal.module.css";
 import { MedicationAvatar } from "./MedicationAvatar";
+import { StockRefreshFailedNotice } from "./StockRefreshFailedNotice";
 
 // =============================================================================
 // Local Helper Functions
@@ -132,7 +134,7 @@ export interface MedDetailModalProps {
 	// The latest medication load failed, so the stock shown may be outdated; refill and stock correction wait for
 	// a successful refresh.
 	refreshFailed?: boolean;
-	onRetryRefresh?: () => Promise<unknown>;
+	onRetryRefresh: () => Promise<MedicationLoadResult>;
 	onOpenRefillModal: () => void;
 	onCloseRefillModal: () => void;
 	onOpenMedicationEdit?: () => void;
@@ -271,18 +273,10 @@ export function MedDetailModal({
 	}, [showEditStockModal]);
 
 	// A refill and a stock correction share one in-flight lock, so neither opener works while either is saving.
+	// While the last reload failed, the stock shown may be outdated, so the actions that act on it (refill,
+	// stock correction, and the edit form, which saves the stock fields from the same list) wait for a refresh.
 	const isStockMutationSaving = refillSaving || editStockSaving;
 	const isStockActionBlocked = isStockMutationSaving || refreshFailed;
-	const [retryingRefresh, setRetryingRefresh] = useState(false);
-	const retryRefresh = async () => {
-		if (!onRetryRefresh) return;
-		setRetryingRefresh(true);
-		try {
-			await onRetryRefresh();
-		} finally {
-			setRetryingRefresh(false);
-		}
-	};
 	const remainingPrescriptionRefills = Math.max(0, Number(selectedMed?.prescriptionRemainingRefills) || 0);
 	const prescriptionPackCapEnabled = !isAmountBasedPackageType(selectedMed?.packageType) && usePrescriptionRefill;
 	const cappedRefillPacks = prescriptionPackCapEnabled
@@ -827,6 +821,12 @@ export function MedDetailModal({
 					);
 				})()}
 
+				{refreshFailed && (
+					<Alert mt="sm" color="yellow" variant="light">
+						{t("refill.stockRefreshFailed.message")}
+					</Alert>
+				)}
+
 				<AppModalFooter>
 					<AppButton type="button" tone="secondary" onClick={onCloseEditStockModal}>
 						{t("common.close")}
@@ -835,7 +835,7 @@ export function MedDetailModal({
 						type="button"
 						tone="primary"
 						onClick={() => onSubmitStockCorrection(selectedMed.id)}
-						disabled={editStockSaving}
+						disabled={editStockSaving || refreshFailed}
 					>
 						{editStockSaving ? t("editStock.saving") : t("editStock.save")}
 					</AppButton>
@@ -867,18 +867,7 @@ export function MedDetailModal({
 		>
 			<div ref={detailModalRef} tabIndex={-1} className={classes["med-detail-focus-scope"]}>
 				<div className={classes["med-detail-body"]}>
-					{refreshFailed && (
-						<Alert mb="md" color="yellow" variant="light" role="alert" title={t("refill.stockRefreshFailed.title")}>
-							<Stack gap="xs" align="flex-start">
-								<span>{t("refill.stockRefreshFailed.message")}</span>
-								{onRetryRefresh && (
-									<AppButton type="button" tone="secondary" size="xs" onClick={retryRefresh} disabled={retryingRefresh}>
-										{t("common.retry")}
-									</AppButton>
-								)}
-							</Stack>
-						</Alert>
-					)}
+					{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 					{/* Header */}
 					<div className={classes["med-detail-header"]}>
 						<button
@@ -1293,6 +1282,7 @@ export function MedDetailModal({
 								size="input-sm"
 								variant="filled"
 								onClick={onOpenMedicationEdit}
+								disabled={isStockActionBlocked}
 								aria-label={t("common.edit")}
 							>
 								<Pencil size={18} aria-hidden="true" />
@@ -1441,6 +1431,12 @@ export function MedDetailModal({
 						</Alert>
 					)}
 
+					{refreshFailed && (
+						<Alert mt="sm" color="yellow" variant="light">
+							{t("refill.stockRefreshFailed.message")}
+						</Alert>
+					)}
+
 					<AppModalFooter>
 						<AppButton type="button" tone="secondary" onClick={onCloseRefillModal}>
 							{t("common.close")}
@@ -1456,7 +1452,8 @@ export function MedDetailModal({
 										: refillLoose < 1
 									: cappedRefillPacks < 1 && refillLoose < 1) ||
 								exceedsPrescriptionPackLimit ||
-								refillSaving
+								refillSaving ||
+								refreshFailed
 							}
 						>
 							{refillSaving ? t("common.saving") : t("refill.button")}

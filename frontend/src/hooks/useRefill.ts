@@ -70,8 +70,9 @@ export interface UseRefillReturn {
 }
 
 export interface UseRefillOptions {
-	// The newest medication load failed, so the stock in `meds` may be outdated. Neither dialog opens meanwhile:
-	// a correction computed from an old baseline could overwrite the real stock, and a refill would show it.
+	// The newest medication load failed, so the stock in `meds` may be outdated. Neither dialog opens and neither
+	// submit runs meanwhile, also for a dialog that is already open: a correction computed from an old baseline
+	// could overwrite the real stock, and a repeated refill could be recorded twice after an unknown outcome.
 	refreshFailed?: boolean;
 }
 
@@ -182,7 +183,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	// Submit a refill
 	const submitRefill = useCallback(
 		async (medId: number, loadMeds: LoadMedications, usePrescription: boolean = false) => {
-			if ((refillPacks < 1 && refillLoose < 1) || mutationLockRef.current !== null) return;
+			if ((refillPacks < 1 && refillLoose < 1) || mutationLockRef.current !== null || refreshFailed) return;
 			lockTokenRef.current += 1;
 			const token = lockTokenRef.current;
 			mutationLockRef.current = token;
@@ -258,13 +259,23 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 				}
 			}
 		},
-		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, showFeedback, t]
+		[
+			authFetch,
+			refillPacks,
+			refillLoose,
+			refreshFailed,
+			resetRefillForm,
+			closeRefillModal,
+			loadRefillHistory,
+			showFeedback,
+			t,
+		]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
 	const submitStockCorrection = useCallback(
 		async (medId: number, selectedMed: Medication, loadMeds: LoadMedications) => {
-			if (!selectedMed || mutationLockRef.current !== null) return;
+			if (!selectedMed || mutationLockRef.current !== null || refreshFailed) return;
 			lockTokenRef.current += 1;
 			const token = lockTokenRef.current;
 			mutationLockRef.current = token;
@@ -407,7 +418,14 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 				}
 			}
 		},
-		[authFetch, editStockFullBlisters, editStockPartialBlisterPills, editStockLoosePills, closeEditStockModal]
+		[
+			authFetch,
+			editStockFullBlisters,
+			editStockPartialBlisterPills,
+			editStockLoosePills,
+			refreshFailed,
+			closeEditStockModal,
+		]
 	);
 
 	const openRefillModal = useCallback(() => {

@@ -1109,9 +1109,11 @@ export function MedicationsPage() {
 	// Handle confirmed close (user clicked "Leave" in confirmation modal)
 	function handleConfirmClose() {
 		// The reload failed while the confirmation was open: opening the medication now would start the form from an
-		// outdated stock. Keep the current form as if the user had stayed; the notice explains and offers the retry.
+		// outdated stock. Cancel through the regular path (it also removes the confirmation's history entry), as if
+		// the user had stayed. The disabled edit button that queued the action must not get the focus back.
 		if (pendingActionRef.current?.needsFreshData && refreshFailedRef.current) {
-			handleCancelClose();
+			unsavedConfirmTriggerRef.current = null;
+			cancelUnsavedConfirm();
 			return;
 		}
 		const source = unsavedConfirmSource;

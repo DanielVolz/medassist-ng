@@ -114,24 +114,37 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	const [editStockSaving, setEditStockSaving] = useState(false);
 	const [editStockMedication, setEditStockMedication] = useState<Medication | null>(null);
 
-	// Editing the form invalidates a previously reported failure.
-	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback((value) => {
-		setRefillErrorKey(null);
-		setRefillPacksValue(value);
+	// Editing the form invalidates a previously reported failure, except an unknown outcome: the refill may have
+	// been stored, which no edit changes, and the recovery after a failed reload still has to pass the warning on.
+	const clearEditableRefillError = useCallback(() => {
+		setRefillErrorKey((current) => (current === "refill.errors.unknown" ? current : null));
 	}, []);
-	const setRefillLoose: UseRefillReturn["setRefillLoose"] = useCallback((value) => {
-		setRefillErrorKey(null);
-		setRefillLooseValue(value);
-	}, []);
+	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback(
+		(value) => {
+			clearEditableRefillError();
+			setRefillPacksValue(value);
+		},
+		[clearEditableRefillError]
+	);
+	const setRefillLoose: UseRefillReturn["setRefillLoose"] = useCallback(
+		(value) => {
+			clearEditableRefillError();
+			setRefillLooseValue(value);
+		},
+		[clearEditableRefillError]
+	);
 	// Automatic limiting to the remaining prescription refills is not a user edit, so it must keep a
 	// reported failure (for example an unknown outcome) visible.
 	const capRefillPacks: UseRefillReturn["capRefillPacks"] = useCallback((value) => {
 		setRefillPacksValue(value);
 	}, []);
-	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback((value) => {
-		setRefillErrorKey(null);
-		setUsePrescriptionRefillValue(value);
-	}, []);
+	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback(
+		(value) => {
+			clearEditableRefillError();
+			setUsePrescriptionRefillValue(value);
+		},
+		[clearEditableRefillError]
+	);
 
 	const resetRefillForm = useCallback(() => {
 		setRefillPacksValue(1);

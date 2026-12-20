@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MEDICATION_FORM_FIELD_LIMITS } from "../../hooks/medicationFormModel";
@@ -164,10 +165,32 @@ vi.mock("../../hooks/useUnsavedChangesWarning", () => ({
 	useUnsavedChangesWarning: () => ({}),
 }));
 
-vi.mock("../../hooks/useModalHistory", () => ({
-	registerHistoryPopGuard: vi.fn(() => () => {}),
-	useModalHistory: vi.fn(() => ({ closeModal: vi.fn() })),
-}));
+// Models the history entry of a modal: opening pushes it, and only closeModal (the programmatic back) pops it
+// and dismisses the modal. Closing a modal by state alone leaves its entry behind, so a later Back would find it.
+const modalHistory = vi.hoisted(() => ({ entries: [] as string[] }));
+
+vi.mock("../../hooks/useModalHistory", async () => {
+	const { useEffect, useRef } = await import("react");
+	return {
+		registerHistoryPopGuard: vi.fn(() => () => {}),
+		useModalHistory: vi.fn((isOpen: boolean, modalKey: string, onClose: () => void) => {
+			const onCloseRef = useRef(onClose);
+			onCloseRef.current = onClose;
+			const wasOpenRef = useRef(false);
+			useEffect(() => {
+				if (isOpen && !wasOpenRef.current) modalHistory.entries.push(modalKey);
+				wasOpenRef.current = isOpen;
+			}, [isOpen, modalKey]);
+			return {
+				closeModal: () => {
+					const index = modalHistory.entries.lastIndexOf(modalKey);
+					if (index >= 0) modalHistory.entries.splice(index, 1);
+					onCloseRef.current();
+				},
+			};
+		}),
+	};
+});
 
 vi.mock("../../context", () => ({
 	useAppContext: () => mockContextValue,
@@ -205,6 +228,7 @@ vi.mock("../../components/MobileEditModal", () => ({
 vi.mock("../../components/medications/MedicationDialogs", () => ({
 	MedicationDialogs: ({
 		mobileEditModal,
+		onUnsavedConfirmExit,
 		showUnsavedConfirm,
 		unsavedConfirmLabel,
 		onConfirmClose,
@@ -218,6 +242,7 @@ vi.mock("../../components/medications/MedicationDialogs", () => ({
 		showReportModal,
 	}: {
 		mobileEditModal: React.ReactNode;
+		onUnsavedConfirmExit: () => void;
 		showUnsavedConfirm: boolean;
 		unsavedConfirmLabel: string;
 		onConfirmClose: () => void;
@@ -229,34 +254,41 @@ vi.mock("../../components/medications/MedicationDialogs", () => ({
 		onConfirmDelete: () => void;
 		lightboxImage: { src: string; alt: string } | null;
 		showReportModal: boolean;
-	}) => (
-		<>
-			{mobileEditModal}
-			{showUnsavedConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmClose}>
-						{unsavedConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{showObsoleteConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmMarkObsolete}>
-						{obsoleteConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{showDeleteConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmDelete}>
-						{deleteConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{lightboxImage ? <div data-testid="lightbox-open">{`${lightboxImage.src}|${lightboxImage.alt}`}</div> : null}
-			{showReportModal ? <div data-testid="report-modal-open">Report Modal</div> : null}
-		</>
-	),
+	}) => {
+		const wasShownRef = useRef(false);
+		useEffect(() => {
+			if (wasShownRef.current && !showUnsavedConfirm) onUnsavedConfirmExit();
+			wasShownRef.current = showUnsavedConfirm;
+		}, [showUnsavedConfirm, onUnsavedConfirmExit]);
+		return (
+			<>
+				{mobileEditModal}
+				{showUnsavedConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmClose}>
+							{unsavedConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{showObsoleteConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmMarkObsolete}>
+							{obsoleteConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{showDeleteConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmDelete}>
+							{deleteConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{lightboxImage ? <div data-testid="lightbox-open">{`${lightboxImage.src}|${lightboxImage.alt}`}</div> : null}
+				{showReportModal ? <div data-testid="report-modal-open">Report Modal</div> : null}
+			</>
+		);
+	},
 }));
 
 function renderPage(initialEntry = "/medications") {
@@ -312,6 +344,7 @@ function createGroupedOpenFdaMedicationEnrichmentResults(count: number, name: st
 describe("MedicationsPage", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		modalHistory.entries.length = 0;
 		authFetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 		mockContextValue = createMockContext();
 		mockFormHookValue = createMockFormHook();
@@ -692,7 +725,11 @@ describe("MedicationsPage with items", () => {
 			mockFormHookValue = createMockFormHook({ formChanged: true, startEdit, resetForm });
 			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
 			const { rerenderPage } = renderPage();
-			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+			// jsdom has no layout; elements count as rendered so that the focus restore is exercised.
+			const rectSpy = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+			const edit = screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0];
+			edit.focus();
+			fireEvent.click(edit);
 			expect(screen.getByTestId("confirm-modal")).toBeInTheDocument();
 
 			// The reload fails while the confirmation is open.
@@ -703,6 +740,12 @@ describe("MedicationsPage with items", () => {
 			expect(startEdit).not.toHaveBeenCalled();
 			expect(resetForm).not.toHaveBeenCalled();
 			expect(screen.queryByTestId("confirm-modal")).not.toBeInTheDocument();
+			// The regular cancel path popped the confirmation's history entry, so Back cannot reopen it.
+			expect(modalHistory.entries).not.toContain("medication-unsaved-confirm");
+			// Focus does not return to the edit button that is disabled now.
+			expect(document.activeElement).not.toBe(
+				screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]
+			);
 
 			// After the recovery the same flow works again.
 			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });

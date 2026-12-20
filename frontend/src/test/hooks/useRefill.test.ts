@@ -373,11 +373,18 @@ describe("useRefill", () => {
 
 			expect(result.current.refillPacks).toBe(1);
 			expect(result.current.refillError).toBe("refill.errors.unknown");
+		});
 
-			act(() => result.current.setRefillPacks(2));
+		it.each([
+			["packs", (api: ReturnType<typeof useRefill>) => api.setRefillPacks(2)],
+			["loose pills", (api: ReturnType<typeof useRefill>) => api.setRefillLoose(3)],
+			["prescription toggle", (api: ReturnType<typeof useRefill>) => api.setUsePrescriptionRefill(true)],
+		])("keeps the unknown-outcome warning when the %s input is edited", async (_name, edit) => {
+			const { result } = await submitWithOutcome(() => mockFetch().mockRejectedValueOnce(new Error("offline")));
 
-			expect(result.current.refillPacks).toBe(2);
-			expect(result.current.refillError).toBeNull();
+			act(() => edit(result.current));
+
+			expect(result.current.refillError).toBe("refill.errors.unknown");
 		});
 
 		it.each([
@@ -1505,6 +1512,35 @@ describe("useRefill", () => {
 			} finally {
 				i18nMock.prefix = "";
 			}
+		});
+
+		it("still forwards the unknown-outcome warning once when the form was edited before the recovery", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			act(() => result.current.refill.setRefillPacks(3));
+			act(() => result.current.refill.setRefillLoose(2));
+			act(() => result.current.refill.setUsePrescriptionRefill(true));
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			// Submitting stays blocked by the failed reload.
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(requestsWithMethod("POST")).toHaveLength(1);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
 		});
 
 		it("sends no feedback when the recovery closes a refill dialog that holds a different or no error", async () => {

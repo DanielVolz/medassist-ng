@@ -678,6 +678,83 @@ describe("Intake journal routes", () => {
 			});
 		});
 
+		describe("bounded history read", () => {
+			const historyQueries = () =>
+				loggedQueries.filter((query) => query.sql.includes('from "intake_journal"') && query.sql.includes("order by"));
+			const dayId = (index: number, form: "canonical" | "legacy") =>
+				`${medicationId}-${index}-${form === "canonical" ? Date.UTC(2026, 1, 5) : new Date(2026, 1, 5).getTime()}-Daniel`;
+
+			it("reads a bounded window instead of the whole journal for a small limit", async () => {
+				const entryCount = 300;
+				await testClient.batch(
+					Array.from({ length: entryCount }, (_, index) => dayId(index, "canonical")).flatMap((doseId, index) => [
+						{
+							sql: "INSERT INTO dose_tracking (id, user_id, dose_id, taken_at, taken_source, dismissed) VALUES (?, ?, ?, 1770000000, 'manual', 0)",
+							args: [20_000 + index, ownerId, doseId],
+						},
+						{
+							sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, 1770000000, 1770000000)",
+							args: [ownerId, 20_000 + index, medicationId, 1770000000 + index, `note ${index}`],
+						},
+					])
+				);
+				loggedQueries.length = 0;
+
+				expect((await readHistory("?limit=1")).map((entry) => entry.note)).toEqual([`note ${entryCount - 1}`]);
+				const queries = historyQueries();
+				// One window read of twice the limit and one sibling completion of the listed doses; no unbounded read.
+				expect(queries).toHaveLength(2);
+				expect(queries[0].params.at(-1)).toBe(2);
+				expect(queries[1].params).toContain(dayId(entryCount - 1, "canonical"));
+				expect(queries[1].params).toContain(dayId(entryCount - 1, "legacy"));
+				expect(queries[1].params).not.toContain(dayId(0, "canonical"));
+			});
+
+			it("returns a dose whole when its sibling entry lies beyond the window", async () => {
+				// Window of two rows: the canonical entry of the first dose and the second dose. The legacy
+				// sibling that decides the first dose sorts after the window and is read to complete it.
+				await seedRow(dayId(0, "canonical"), { note: "first canonical", dismissed: true, day: 5, noteUpdatedDay: 9 });
+				await seedRow(dayId(1, "canonical"), { note: "second", day: 5, noteUpdatedDay: 8 });
+				await seedRow(dayId(0, "legacy"), { note: "first legacy", day: 5, noteUpdatedDay: 7 });
+
+				expect((await readHistory("?limit=1")).map((entry) => entry.note)).toEqual(["second"]);
+				expect((await readHistory("?limit=2")).map((entry) => [entry.note, entry.status])).toEqual([
+					["second", "taken"],
+					["first legacy", "taken"],
+				]);
+			});
+
+			it("widens the window when the completed doses sort below its last row", async () => {
+				// The canonical rows fill the window of four, but every one of those doses is represented by its
+				// older legacy entry, so a dose outside the window ranks above them.
+				for (const index of [1, 2, 3, 4]) {
+					await seedRow(dayId(index, "canonical"), {
+						note: `canonical ${index}`,
+						dismissed: true,
+						day: 5,
+						noteUpdatedDay: 20 - index,
+					});
+				}
+				await seedRow(dayId(9, "canonical"), { note: "outside the window", day: 5, noteUpdatedDay: 10 });
+				for (const index of [1, 2, 3, 4]) {
+					await seedRow(dayId(index, "legacy"), { note: `legacy ${index}`, day: 5, noteUpdatedDay: 2 });
+				}
+
+				loggedQueries.length = 0;
+				const limited = await readHistory("?limit=2");
+				const windowSizes = historyQueries()
+					.filter((query) => query.sql.includes("limit ?"))
+					.map((query) => query.params.at(-1));
+				expect(windowSizes).toEqual([4, 8]);
+				const everything = await readHistory("?limit=200");
+
+				expect(everything).toHaveLength(5);
+				expect(new Set(everything.map((entry) => entry.doseId)).size).toBe(5);
+				expect(limited).toEqual(everything.slice(0, 2));
+				expect(limited.map((entry) => entry.note)).toEqual(["outside the window", "legacy 4"]);
+			});
+		});
+
 		it("keeps as-needed entries next to a merged scheduled dose", async () => {
 			await seedRow(canonicalDoseId(), { note: "canonical note" });
 			await seedRow(legacyDoseId(), { note: "legacy note" });

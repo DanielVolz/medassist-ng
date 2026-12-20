@@ -3,10 +3,11 @@ import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { doseTracking, intakeJournal, medications, type shareTokens } from "../db/schema.js";
+import { doseTracking, intakeJournal, medications, type shareTokens, userSettings } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
+import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "../services/as-needed-intakes-service.js";
+import { computeMedicationStocks } from "../services/current-stock.js";
 import {
 	clearSkippedDosesForUser,
 	findDoseTrackingRows,
@@ -98,6 +99,25 @@ const doseReadResponseSchema = {
 					takenSource: { type: "string" },
 					dismissed: { type: "boolean" },
 					hasJournalNote: { type: "boolean" },
+				},
+			},
+		},
+	},
+} as const;
+
+const ownerDoseReadResponseSchema = {
+	type: "object",
+	properties: {
+		...doseReadResponseSchema.properties,
+		stock: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["medicationId", "currentStock", "currentStockExact"],
+				properties: {
+					medicationId: { type: "integer" },
+					currentStock: { type: "integer" },
+					currentStockExact: { type: "number" },
 				},
 			},
 		},
@@ -355,7 +375,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				tags: ["doses"],
 				security: protectedEndpointSecurity,
 				response: {
-					200: doseReadResponseSchema,
+					200: ownerDoseReadResponseSchema,
 					401: genericErrorSchema,
 				},
 			},
@@ -367,6 +387,18 @@ export async function doseRoutes(app: FastifyInstance) {
 			const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
 			const doses = await filterScheduledDoseRows(db, userId, allDoses);
 
+			// Stock is computed from the same dose rows as the response, so the client never mixes two states.
+			const userMedications = await db.select().from(medications).where(eq(medications.userId, userId));
+			const [settings] = await db
+				.select({ stockCalculationMode: userSettings.stockCalculationMode })
+				.from(userSettings)
+				.where(eq(userSettings.userId, userId));
+			const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
+				db,
+				userId,
+				userMedications.map((medication) => medication.id)
+			);
+
 			return {
 				doses: doses.map((d) => ({
 					doseId: d.doseId,
@@ -375,6 +407,12 @@ export async function doseRoutes(app: FastifyInstance) {
 					takenSource: d.takenSource ?? "manual",
 					dismissed: d.dismissed ?? false,
 				})),
+				stock: computeMedicationStocks({
+					medications: userMedications,
+					doses,
+					stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
+					asNeededStockEffectsMilli,
+				}),
 			};
 		}
 	);

@@ -92,6 +92,9 @@ async function insertMedication(options: {
 	packCount?: number;
 	looseTablets?: number;
 	start?: string;
+	packageType?: string;
+	usage?: number;
+	scheduleStockRebaseMilli?: number;
 }) {
 	const intakeStart = options.start ?? "2025-01-01T08:00:00.000Z";
 	const takenBy = options.takenBy ?? [];
@@ -100,18 +103,20 @@ async function insertMedication(options: {
 		sql: `INSERT INTO medications (
 			id, user_id, name, taken_by_json, medication_form, package_type,
 			pack_count, blisters_per_pack, pills_per_blister, loose_tablets, stock_adjustment,
-			usage_json, every_json, start_json, intakes_json, intake_reminders_enabled
-		) VALUES (?, ?, 'Test Medication', ?, 'tablet', 'blister', ?, 1, 10, ?, 0, '[1]', '[1]', ?, ?, 0)`,
+			schedule_stock_rebase_milli, usage_json, every_json, start_json, intakes_json, intake_reminders_enabled
+		) VALUES (?, ?, 'Test Medication', ?, 'tablet', ?, ?, 1, 10, ?, 0, ?, '[1]', '[1]', ?, ?, 0)`,
 		args: [
 			options.id,
 			options.userId,
 			JSON.stringify(takenBy),
+			options.packageType ?? "blister",
 			options.packCount ?? 1,
 			options.looseTablets ?? 0,
+			options.scheduleStockRebaseMilli ?? 0,
 			intakeStart,
 			JSON.stringify([
 				{
-					usage: 1,
+					usage: options.usage ?? 1,
 					every: 1,
 					start: intakeStart,
 					takenBy: intakeTakenBy,
@@ -398,7 +403,7 @@ describe("Dose Tracking API", () => {
 			});
 
 			expect(response.statusCode).toBe(200);
-			expect(response.json()).toEqual({ doses: [] });
+			expect(response.json()).toEqual({ doses: [], stock: [] });
 		});
 
 		it("returns only the authenticated user's taken doses with metadata", async () => {
@@ -447,7 +452,68 @@ describe("Dose Tracking API", () => {
 			});
 
 			expect(response.statusCode).toBe(200);
-			expect(response.json()).toEqual({ doses: [expect.objectContaining({ doseId: ordinaryScheduledDose })] });
+			expect(response.json().doses).toEqual([expect.objectContaining({ doseId: ordinaryScheduledDose })]);
+		});
+
+		describe("authoritative stock", () => {
+			const takenDoseId = (medicationId: number) =>
+				`${medicationId}-0-${new Date("2025-01-02T08:00:00.000Z").getTime()}`;
+
+			async function seedStockMedications(liquidStart: string) {
+				const otherUserId = await createUser("stock-other-user");
+				await insertMedication({ id: 1, userId, packCount: 1, looseTablets: 5 });
+				await insertMedication({
+					id: 2,
+					userId,
+					packageType: "liquid_container",
+					looseTablets: 10,
+					usage: 0.3,
+					scheduleStockRebaseMilli: 250,
+					start: liquidStart,
+				});
+				await insertMedication({ id: 3, userId: otherUserId, packCount: 1, looseTablets: 40 });
+				await insertActiveAsNeededEffect(userId, 2, 1500);
+				return otherUserId;
+			}
+
+			it("returns the floored and exact stock of the user's medications in manual mode", async () => {
+				await insertUserSettings(userId, "manual");
+				await seedStockMedications("2025-01-01T08:00:00.000");
+				await insertDose({ userId, doseId: takenDoseId(1) });
+				await insertDose({ userId, doseId: takenDoseId(2) });
+
+				const response = await app.inject({ method: "GET", url: "/doses/taken", headers: { cookie: cookieHeader } });
+
+				expect(response.statusCode).toBe(200);
+				// 10 sealed + 5 loose - 1 taken; 10 ml + 0.25 rebase - 0.3 taken - 1.5 as-needed effect
+				expect(response.json().stock).toEqual([
+					{ medicationId: 1, currentStock: 14, currentStockExact: 14 },
+					{ medicationId: 2, currentStock: 8, currentStockExact: 8.45 },
+				]);
+			});
+
+			it("returns the floored and exact stock of the user's medications in automatic mode", async () => {
+				await seedStockMedications("2099-01-01T08:00:00.000");
+
+				const response = await app.inject({ method: "GET", url: "/doses/taken", headers: { cookie: cookieHeader } });
+
+				expect(response.statusCode).toBe(200);
+				// Medication 1 started in the past, so its scheduled consumption empties it; medication 2 starts in 2099.
+				const stock = response.json().stock as Array<{ medicationId: number; currentStockExact: number }>;
+				expect(stock.map((entry) => entry.medicationId)).toEqual([1, 2]);
+				expect(stock[0].currentStockExact).toBe(0);
+				expect(stock[1]).toEqual({ medicationId: 2, currentStock: 8, currentStockExact: 8.75 });
+			});
+
+			it("never includes another user's medications", async () => {
+				const otherUserId = await seedStockMedications("2025-01-01T08:00:00.000");
+				const otherCookie = await buildSessionCookie(app, otherUserId, "stock-other-user");
+
+				const response = await app.inject({ method: "GET", url: "/doses/taken", headers: { cookie: otherCookie } });
+
+				expect(response.statusCode).toBe(200);
+				expect(response.json().stock.map((entry: { medicationId: number }) => entry.medicationId)).toEqual([3]);
+			});
 		});
 	});
 

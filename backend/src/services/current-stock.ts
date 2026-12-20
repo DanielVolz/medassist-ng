@@ -1,3 +1,4 @@
+import type { MedicationStock } from "@medassist/shared";
 import type { doseTracking, medications } from "../db/schema.js";
 import { collapseToEffectiveDoseRows, parseDoseId } from "../utils/dose-id.js";
 import { isAmountBasedPackageType } from "../utils/package-profiles.js";
@@ -170,4 +171,29 @@ export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): 
 
 export function computeMedicationCurrentStock(options: CurrentStockOptions): number {
 	return Math.floor(computeMedicationCurrentStockRaw(options));
+}
+
+/** Floored and exact stock from one calculation, so both values always describe the same state. */
+export function computeMedicationStockSnapshot(options: CurrentStockOptions): Omit<MedicationStock, "medicationId"> {
+	const currentStockExact = computeMedicationCurrentStockRaw(options);
+	return { currentStock: Math.floor(currentStockExact), currentStockExact };
+}
+
+/** Stock of every given medication; `doses` are grouped once instead of being scanned per medication. */
+export function computeMedicationStocks(options: {
+	medications: MedicationRow[];
+	doses: DoseRow[];
+	stockCalculationMode: "automatic" | "manual";
+	asNeededStockEffectsMilli: Map<number, number>;
+}): MedicationStock[] {
+	const dosesByMedication = groupDosesByMedication(options.doses);
+	return options.medications.map((medication) => ({
+		medicationId: medication.id,
+		...computeMedicationStockSnapshot({
+			medication,
+			doses: dosesByMedication.get(medication.id) ?? [],
+			stockCalculationMode: options.stockCalculationMode,
+			asNeededStockEffectMilli: options.asNeededStockEffectsMilli.get(medication.id) ?? 0,
+		}),
+	}));
 }

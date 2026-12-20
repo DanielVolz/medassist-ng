@@ -109,6 +109,8 @@ export interface MobileEditModalProps {
 	onMedicationEnrichmentPackageApply?: (option: MedicationEnrichmentPackageOption) => void;
 	fieldErrors: FieldErrors;
 	saving: boolean;
+	// Saving an existing medication waits while the medication list is outdated (see MedicationsPage).
+	saveBlocked: boolean;
 	formSaved: boolean;
 	formChanged: boolean;
 	hasValidationErrors: boolean;
@@ -169,6 +171,7 @@ export function MobileEditModal({
 	onMedicationEnrichmentPackageApply = () => {},
 	fieldErrors,
 	saving,
+	saveBlocked,
 	formSaved,
 	formChanged,
 	hasValidationErrors,
@@ -1287,7 +1290,7 @@ export function MobileEditModal({
 					{!readOnlyMode && (
 						<AppButton
 							type="submit"
-							disabled={saving || (!formChanged && (formSaved || !!editingId))}
+							disabled={saving || saveBlocked || (!formChanged && (formSaved || !!editingId))}
 							tone={formIssues.hasErrors || hasValidationErrors || dateConsistencyError ? "warning" : "primary"}
 						>
 							{formSaved && !formChanged ? t("common.saved") : t("common.save")}

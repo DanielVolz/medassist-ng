@@ -274,6 +274,7 @@ export function MedicationsPage() {
 		coverageByMed,
 		settings,
 		recordAsNeededIntake,
+		refreshFailed,
 	} = useAppContext();
 
 	// Use the medication form hook
@@ -304,6 +305,11 @@ export function MedicationsPage() {
 		resetForm,
 		startEdit,
 	} = useMedicationForm();
+
+	// While the last medication reload failed, the list may hold outdated stock. An existing medication's form is
+	// built from it and saves its stock fields too, so the entries into the edit form and saving it wait for a
+	// successful refresh. A new medication does not depend on that list.
+	const saveBlocked = refreshFailed && editingId !== null;
 
 	// Warn user about unsaved changes when navigating away
 	useUnsavedChangesWarning(formChanged);
@@ -1313,7 +1319,7 @@ export function MedicationsPage() {
 	// Save medication
 	async function saveMedication(e: React.FormEvent) {
 		e.preventDefault();
-		if (readOnlyView) return;
+		if (readOnlyView || saveBlocked) return;
 		if (getMedicationFormIssues(form, t).hasErrors) {
 			setShowNameValidation(true);
 			// Move focus to the first visible error for keyboard and
@@ -1652,6 +1658,8 @@ export function MedicationsPage() {
 			processedMedicationLinkRef.current = null;
 			return;
 		}
+		// An edit link waits for fresh data; the app-wide notice offers the retry that lets it proceed.
+		if (linkMode === "edit" && refreshFailed) return;
 		const linkKey = `${linkMode}:${linkedMedId}`;
 		if (processedMedicationLinkRef.current === linkKey) return;
 		const parsedMedId = Number.parseInt(linkedMedId, 10);
@@ -1676,7 +1684,7 @@ export function MedicationsPage() {
 		nextParams.delete("editMedId");
 		nextParams.delete("viewMedId");
 		setSearchParams(nextParams, { replace: true });
-	}, [allMeds, getMedicationLinkState, meds, openEditModal, searchParams, setSearchParams, startEdit]);
+	}, [allMeds, getMedicationLinkState, meds, openEditModal, refreshFailed, searchParams, setSearchParams, startEdit]);
 
 	const selectedMedication = useMemo(() => {
 		if (!editingId) return null;
@@ -1707,6 +1715,7 @@ export function MedicationsPage() {
 					setShowReportModal(true);
 				}}
 				onEdit={handleEditClick}
+				editDisabled={refreshFailed}
 				onRecordNow={setRecordNowMedication}
 				onView={handleViewClick}
 				onMarkObsolete={requestMarkObsolete}
@@ -1802,7 +1811,7 @@ export function MedicationsPage() {
 						{!readOnlyView && (
 							<AppButton
 								type="submit"
-								disabled={saving || (!formChanged && (formSaved || !!editingId))}
+								disabled={saving || saveBlocked || (!formChanged && (formSaved || !!editingId))}
 								tone={formIssues.hasErrors ? "warning" : "primary"}
 							>
 								{formSaved && !formChanged ? t("common.saved") : t("common.save")}
@@ -2601,6 +2610,7 @@ export function MedicationsPage() {
 						onMedicationEnrichmentPackageApply={handleMedicationEnrichmentPackageApply}
 						fieldErrors={fieldErrors}
 						saving={saving}
+						saveBlocked={saveBlocked}
 						formSaved={formSaved}
 						formChanged={formChanged}
 						hasValidationErrors={hasValidationErrors}

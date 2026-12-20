@@ -61,6 +61,7 @@ const defaultProps = {
 	onFormChange: vi.fn(),
 	fieldErrors: {},
 	saving: false,
+	saveBlocked: false,
 	formSaved: false,
 	formChanged: false,
 	hasValidationErrors: false,
@@ -461,6 +462,19 @@ describe("MobileEditModal", () => {
 
 		const saveBtn = document.querySelector('button[type="submit"]') as HTMLButtonElement;
 		expect(saveBtn).toBeDisabled();
+	});
+
+	it("disables save while the medication list is outdated and keeps the modal open", () => {
+		const { rerender } = render(
+			<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />
+		);
+
+		const saveBtn = () => document.querySelector('button[type="submit"]') as HTMLButtonElement;
+		expect(saveBtn()).toBeDisabled();
+		expect(document.querySelector("form")).toBeInTheDocument();
+
+		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
+		expect(saveBtn()).toBeEnabled();
 	});
 
 	it("keeps save available when validation errors need correction", () => {

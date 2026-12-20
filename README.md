@@ -137,6 +137,8 @@ Share your medication schedule with others via a public link.
 - Automatic calculation based on intake schedule
 - Record package-aware as-needed consumption for active medications without a regular schedule
 - Manual stock corrections
+- A refill or stock correction sets the entered physical count as the new baseline. Undoing a dose that was taken before it only removes the dose record and leaves stock unchanged, because a physical count beats history (by design)
+- To fix a wrong count, use a stock correction instead of undoing earlier doses
 
 ### Medication Refill
 - One-click refill

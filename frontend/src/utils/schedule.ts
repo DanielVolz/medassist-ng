@@ -264,8 +264,9 @@ export function calculateCoverage(
 			medicationId: m.id,
 			name: displayName,
 			medsLeft: Number(medsLeft.toFixed(1)),
-			// toFixed(6) absorbs float noise (8.999999999999998 -> 9) before flooring like the backend.
-			stockFloor: Math.floor(Number(medsLeft.toFixed(6))),
+			// Round to micro-units exactly like the backend's computeMedicationCurrentStockRaw before flooring, so
+			// float noise (8.999999999999998 -> 9) and half-micro values (8.9999995 -> 9) floor the same on both sides.
+			stockFloor: Math.floor(Math.round(medsLeft * 1_000_000) / 1_000_000),
 			daysLeft,
 			depletionDate,
 			depletionTime: depletionMs,

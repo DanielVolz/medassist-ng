@@ -2603,6 +2603,14 @@ describe("calculateCoverage stockFloor", () => {
 		expect(entry.stockFloor).toBe(3);
 	});
 
+	it("rounds half a micro-unit up like the backend (8.9999995 floors to 9)", () => {
+		// Number((8.9999995).toFixed(6)) is 8.999999 and would floor to 8; the backend's
+		// Math.round(stock * 1_000_000) gives 9.
+		const entry = coverageAfterManualDoses(9, 0.0000005, 1);
+
+		expect(entry.stockFloor).toBe(9);
+	});
+
 	it("never goes below zero", () => {
 		const entry = coverageAfterManualDoses(2, 1, 5);
 

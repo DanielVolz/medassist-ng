@@ -5,6 +5,22 @@ import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication, RefillEntry, StockThresholds } from "../../types";
 import * as utils from "../../utils";
 
+// The shared i18n mock returns bare keys. This file also needs the interpolated composition values, so it
+// renders them next to the key and mirrors the shared mock for the count interpolation it already relies on.
+vi.mock("react-i18next", () => ({
+	useTranslation: () => ({
+		t: (key: string, options?: Record<string, unknown>) => {
+			if (key === "editStock.currentComposition") {
+				return `${key}|${options?.fullBlisters}|${options?.partialPills}|${options?.loosePills}|${options?.total}`;
+			}
+			return options?.count === undefined ? key : `${key}_${options.count}`;
+		},
+		i18n: { language: "en-US", changeLanguage: vi.fn() },
+	}),
+	I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
+	initReactI18next: { type: "3rdParty", init: vi.fn() },
+}));
+
 vi.mock("../../components/Auth", () => ({
 	useAuth: () => ({ authFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) }),
 }));
@@ -479,7 +495,7 @@ describe("MedDetailModal with refill modal", () => {
 		render(<MedDetailModal {...defaultProps} showEditStockModal={true} />);
 
 		expect(screen.queryByText("editStock.packageSizeBreakdown")).not.toBeInTheDocument();
-		expect(screen.getByText("editStock.currentComposition")).toBeInTheDocument();
+		expect(screen.getByText(/^editStock\.currentComposition\|/)).toBeInTheDocument();
 	});
 
 	it("shows numeric package size text for bottle stock correction", () => {
@@ -1008,6 +1024,30 @@ describe("MedDetailModal stock correction baseline", () => {
 
 		expect(differenceRow).toHaveTextContent(/^editStock\.difference:\s*0\b/);
 		expect(differenceRow).not.toHaveTextContent("-1");
+	});
+
+	it("builds the composition from the floored stock like the inputs and the current total", () => {
+		const blisterMed: Medication = {
+			...mockMedication,
+			packCount: 2,
+			blistersPerPack: 5,
+			pillsPerBlister: 10,
+			looseTablets: 0,
+		};
+		// Raw stock 99.96 displays as 100 (medsLeft) but the backend floors it to 99.
+		const coverage: Coverage = { ...mockCoverage, medsLeft: 100, stockFloor: 99 };
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={blisterMed}
+				coverage={{ all: [coverage] }}
+				showEditStockModal={true}
+			/>
+		);
+
+		// 9 full blisters + 9 partial pills = 99; the rounded 100 would show 10 full blisters + 0.
+		expect(screen.getByText("editStock.currentComposition|9|9|0|99")).toBeInTheDocument();
 	});
 
 	it("shows no difference when display rounding reaches the next whole unit", () => {

@@ -327,9 +327,6 @@ export function MedDetailModal({
 		medCoverage && hasRegularSchedule ? getStockStatus(medCoverage.daysLeft, medCoverage.medsLeft, settings) : null;
 	const textClass = getValueToneClass(status?.className);
 	const stock = splitCurrentBlisterStock(currentStock, selectedMed.pillsPerBlister, selectedMed.looseTablets);
-	const currentFullBlisters = Math.max(0, stock.fullBlisters);
-	const currentPartialPills = Math.max(0, stock.openBlisterPills);
-	const currentLoosePills = Math.max(0, stock.loosePills);
 	// Loose blister pills are part of the stock, so they belong to the displayed total as well.
 	const stockDisplayTotal = isAmountBasedPackageType(selectedMed.packageType)
 		? stockDisplayCapacity
@@ -500,6 +497,14 @@ export function MedDetailModal({
 
 	const renderEditStockModal = () => {
 		if (!showEditStockModal) return null;
+		// The correction baseline, its prefill and the composition all use the same floored stock, so the
+		// displayed pieces add up to the total the inputs start from.
+		const currentTotal = getCoverageStockFloor(medCoverage, getMedTotal(selectedMed));
+		const correctionStock = splitCurrentBlisterStock(
+			currentTotal,
+			selectedMed.pillsPerBlister,
+			selectedMed.looseTablets
+		);
 		const isLiquidPackage = isLiquidContainerPackageType(selectedMed.packageType);
 		const liquidBottleCount = Math.max(1, editStockFullBlisters);
 		const liquidAmountPerBottle = Math.max(1, Number.isFinite(amountPerPackage) ? amountPerPackage : 1);
@@ -526,10 +531,10 @@ export function MedDetailModal({
 				{!isAmountBasedPackageType(selectedMed.packageType) && (
 					<p className={cx(classes["edit-stock-cap-info"], classes["edit-stock-live-breakdown"])}>
 						{t("editStock.currentComposition", {
-							fullBlisters: currentFullBlisters,
-							partialPills: currentPartialPills,
-							loosePills: currentLoosePills,
-							total: Math.max(0, currentStock),
+							fullBlisters: correctionStock.fullBlisters,
+							partialPills: correctionStock.openBlisterPills,
+							loosePills: correctionStock.loosePills,
+							total: currentTotal,
 						})}
 					</p>
 				)}
@@ -546,8 +551,6 @@ export function MedDetailModal({
 				)}
 
 				{(() => {
-					const dbTotal = getMedTotal(selectedMed);
-					const currentTotal = getCoverageStockFloor(medCoverage, dbTotal);
 					const isBottle = isAmountBasedPackageType(selectedMed.packageType);
 					const enteredTotal = isLiquidPackage
 						? Math.min(liquidCapacity, editStockPartialBlisterPills)

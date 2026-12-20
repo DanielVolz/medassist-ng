@@ -264,6 +264,8 @@ export function MedDetailModal({
 		});
 	}, [showEditStockModal]);
 
+	// A refill and a stock correction share one in-flight lock, so neither opener works while either is saving.
+	const isStockMutationSaving = refillSaving || editStockSaving;
 	const remainingPrescriptionRefills = Math.max(0, Number(selectedMed?.prescriptionRemainingRefills) || 0);
 	const prescriptionPackCapEnabled = !isAmountBasedPackageType(selectedMed?.packageType) && usePrescriptionRefill;
 	const cappedRefillPacks = prescriptionPackCapEnabled
@@ -1252,7 +1254,7 @@ export function MedDetailModal({
 					<AppButton type="button" tone="secondary" onClick={onClose}>
 						{t("common.close")}
 					</AppButton>
-					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={refillSaving}>
+					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={isStockMutationSaving}>
 						{t("refill.button")}
 					</AppButton>
 					{onOpenMedicationEdit && (
@@ -1275,7 +1277,7 @@ export function MedDetailModal({
 								size="input-sm"
 								variant="filled"
 								onClick={onOpenEditStockModal}
-								disabled={editStockSaving}
+								disabled={isStockMutationSaving}
 								aria-label={t("editStock.buttonLabel")}
 							>
 								<FilePenLine size={18} aria-hidden="true" />

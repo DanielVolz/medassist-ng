@@ -742,10 +742,9 @@ describe("MedicationsPage with items", () => {
 			expect(screen.queryByTestId("confirm-modal")).not.toBeInTheDocument();
 			// The regular cancel path popped the confirmation's history entry, so Back cannot reopen it.
 			expect(modalHistory.entries).not.toContain("medication-unsaved-confirm");
-			// Focus does not return to the edit button that is disabled now.
-			expect(document.activeElement).not.toBe(
-				screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]
-			);
+			// Focus goes to a surviving element, not to the edit button that is disabled now.
+			expect(document.activeElement).toBe(document.querySelector('[data-medication-create="true"]'));
+			rectSpy.mockRestore();
 
 			// After the recovery the same flow works again.
 			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });

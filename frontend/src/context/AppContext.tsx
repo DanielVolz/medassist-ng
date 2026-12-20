@@ -165,7 +165,11 @@ export interface AppContextValue {
 		loadMeds: (options?: { silent?: boolean }) => Promise<boolean>,
 		usePrescription?: boolean
 	) => Promise<void>;
-	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
+	submitStockCorrection: (
+		medId: number,
+		selectedMed: Medication,
+		loadMeds: (options?: { silent?: boolean }) => Promise<boolean>
+	) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;

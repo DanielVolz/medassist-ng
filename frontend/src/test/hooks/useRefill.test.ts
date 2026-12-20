@@ -970,9 +970,9 @@ describe("useRefill", () => {
 			return { resolve, reject };
 		}
 
-		function submitThenReopen() {
+		function submitThenDismiss() {
 			const request = deferPatch();
-			const loadMeds = vi.fn();
+			const loadMeds = reloadApplied();
 			const med = createRefillMedication();
 			const hook = renderHook(() => useRefill());
 			act(() => hook.result.current.openEditStockModal(med, { all: [] }));
@@ -982,36 +982,166 @@ describe("useRefill", () => {
 			});
 			expect(hook.result.current.editStockSaving).toBe(true);
 			act(() => hook.result.current.closeEditStockModal());
-			act(() => hook.result.current.openEditStockModal(med, { all: [] }));
 			return { ...hook, request, loadMeds, pending: () => pending };
 		}
 
-		it("does not close or disable the reopened dialog when an obsolete correction succeeds", async () => {
-			const { result, request, loadMeds, pending } = submitThenReopen();
+		it("keeps saving while a dismissed correction is pending and leaves the dialog closed when it succeeds", async () => {
+			const { result, request, loadMeds, pending } = submitThenDismiss();
+
+			expect(result.current.editStockSaving).toBe(true);
 
 			await act(async () => {
 				request.resolve({ ok: true });
 				await pending();
 			});
 
-			expect(result.current.showEditStockModal).toBe(true);
+			expect(result.current.showEditStockModal).toBe(false);
 			expect(result.current.editStockSaving).toBe(false);
 			// The correction was stored, so the medications are refreshed.
 			expect(loadMeds).toHaveBeenCalledTimes(1);
 			expect(window.history.back).toHaveBeenCalledTimes(1);
 		});
 
-		it("ignores an obsolete correction failure", async () => {
-			const { result, request, loadMeds, pending } = submitThenReopen();
+		it("ignores a dismissed correction failure", async () => {
+			const { result, request, loadMeds, pending } = submitThenDismiss();
 
 			await act(async () => {
 				request.reject(new Error("offline"));
 				await pending();
 			});
 
-			expect(result.current.showEditStockModal).toBe(true);
+			expect(result.current.showEditStockModal).toBe(false);
 			expect(result.current.editStockSaving).toBe(false);
 			expect(loadMeds).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("stock correction in flight", () => {
+		const bottleMed: Medication = {
+			id: 5,
+			name: "Bottle",
+			packageType: "bottle",
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 1,
+			totalPills: 120,
+			looseTablets: 120,
+			takenBy: [],
+			blisters: [],
+			updatedAt: null,
+		};
+		const coverageFor = (stockFloor: number) => ({
+			all: [{ name: bottleMed.name, medsLeft: stockFloor, stockFloor, daysLeft: 99 }] as Coverage[],
+		});
+
+		function deferred<T>() {
+			let resolve: (value: T) => void = () => {};
+			let reject: (reason: Error) => void = () => {};
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		}
+
+		function startCorrection(loadMeds: () => Promise<boolean>) {
+			const patch = deferred<{ ok: boolean }>();
+			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(patch.promise);
+			const hook = renderHook(() => useRefill());
+			act(() => hook.result.current.openEditStockModal(bottleMed, coverageFor(10)));
+			act(() => hook.result.current.setEditStockPartialBlisterPills(5));
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = hook.result.current.submitStockCorrection(5, bottleMed, loadMeds);
+			});
+			return { ...hook, patch, pending: () => pending };
+		}
+
+		it("does not reopen the dialog or prefill stale stock until the request and the reload have finished", async () => {
+			const reload = deferred<boolean>();
+			const { result, patch, pending } = startCorrection(() => reload.promise);
+			const patchCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
+			expect(patchCalls()).toBe(1);
+
+			act(() => result.current.closeEditStockModal());
+			vi.mocked(window.history.pushState).mockClear();
+			act(() => result.current.openEditStockModal(bottleMed, coverageFor(10)));
+
+			expect(result.current.showEditStockModal).toBe(false);
+			expect(result.current.editStockPartialBlisterPills).toBe(5);
+			expect(result.current.editStockSaving).toBe(true);
+			expect(window.history.pushState).not.toHaveBeenCalled();
+
+			await act(async () => {
+				patch.resolve({ ok: true });
+				await Promise.resolve();
+			});
+
+			// The PATCH has settled but the medications are not reloaded yet.
+			act(() => result.current.openEditStockModal(bottleMed, coverageFor(10)));
+			expect(result.current.showEditStockModal).toBe(false);
+			expect(result.current.editStockSaving).toBe(true);
+
+			await act(async () => {
+				reload.resolve(true);
+				await pending();
+			});
+
+			expect(result.current.editStockSaving).toBe(false);
+			expect(patchCalls()).toBe(1);
+
+			act(() => result.current.openEditStockModal(bottleMed, coverageFor(5)));
+			expect(result.current.showEditStockModal).toBe(true);
+			expect(result.current.editStockPartialBlisterPills).toBe(5);
+		});
+
+		it("does not send a second correction while one is in flight", async () => {
+			const { result, patch, pending } = startCorrection(reloadApplied());
+
+			await act(async () => {
+				await result.current.submitStockCorrection(5, bottleMed, reloadApplied());
+			});
+
+			expect(authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+
+			await act(async () => {
+				patch.resolve({ ok: true });
+				await pending();
+			});
+		});
+
+		it("releases the lock when the request fails", async () => {
+			const { result, patch, pending } = startCorrection(reloadApplied());
+
+			await act(async () => {
+				patch.reject(new Error("offline"));
+				await pending();
+			});
+
+			expect(result.current.editStockSaving).toBe(false);
+			expect(result.current.showEditStockModal).toBe(true);
+
+			act(() => result.current.closeEditStockModal());
+			act(() => result.current.openEditStockModal(bottleMed, coverageFor(10)));
+			expect(result.current.showEditStockModal).toBe(true);
+			expect(result.current.editStockPartialBlisterPills).toBe(10);
+		});
+
+		it("releases the lock when the server rejects the correction", async () => {
+			const loadMeds = reloadApplied();
+			const { result, patch, pending } = startCorrection(loadMeds);
+
+			await act(async () => {
+				patch.resolve({ ok: false });
+				await pending();
+			});
+
+			expect(result.current.editStockSaving).toBe(false);
+			expect(loadMeds).not.toHaveBeenCalled();
+
+			act(() => result.current.closeEditStockModal());
+			act(() => result.current.openEditStockModal(bottleMed, coverageFor(10)));
+			expect(result.current.showEditStockModal).toBe(true);
 		});
 	});
 

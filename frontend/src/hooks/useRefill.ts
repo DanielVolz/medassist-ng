@@ -58,7 +58,7 @@ export interface UseRefillReturn {
 	clearRefillState: () => void;
 	loadRefillHistory: (medId: number) => Promise<void>;
 	submitRefill: (medId: number, loadMeds: ReloadMedications, usePrescription?: boolean) => Promise<void>;
-	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
+	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;
@@ -87,6 +87,10 @@ export function useRefill(): UseRefillReturn {
 	const historyRequestRef = useRef(0);
 	// Same purpose for the stock correction dialog and its submit.
 	const editStockGenerationRef = useRef(0);
+	// Set from sending the stock correction until the request and the awaited medication reload have settled.
+	// The correction dialog cannot be opened meanwhile: its prefill would show the stock from before the
+	// correction, and saving that prefill unchanged would overwrite the correction.
+	const editStockInFlightRef = useRef(false);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
@@ -135,7 +139,6 @@ export function useRefill(): UseRefillReturn {
 		setEditStockFullBlisters(0);
 		setEditStockPartialBlisterPills(0);
 		setEditStockLoosePills(0);
-		setEditStockSaving(false);
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
 
@@ -170,7 +173,6 @@ export function useRefill(): UseRefillReturn {
 	const dismissEditStockModal = useCallback(() => {
 		editStockGenerationRef.current += 1;
 		setShowEditStockModal(false);
-		setEditStockSaving(false);
 	}, []);
 	const { closeModal: closeEditStockModal } = useModalHistory(showEditStockModal, "editStock", dismissEditStockModal);
 
@@ -238,8 +240,9 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
 	const submitStockCorrection = useCallback(
-		async (medId: number, selectedMed: Medication, loadMeds: () => void) => {
-			if (!selectedMed) return;
+		async (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => {
+			if (!selectedMed || editStockInFlightRef.current) return;
+			editStockInFlightRef.current = true;
 			editStockGenerationRef.current += 1;
 			const generation = editStockGenerationRef.current;
 			const isObsolete = () => editStockGenerationRef.current !== generation;
@@ -360,21 +363,22 @@ export function useRefill(): UseRefillReturn {
 					body: JSON.stringify(patchBody),
 				});
 				if (isObsolete()) {
-					// The dialog was dismissed or reopened while the request was pending. The correction itself
-					// was still stored, so refresh the medications, but leave the current dialog untouched.
-					if (res.ok) loadMeds();
+					// The dialog was dismissed while the request was pending. The correction itself was still
+					// stored, so refresh the medications, but leave the dialog state untouched.
+					if (res.ok) await loadMeds();
 					return;
 				}
-				setEditStockSaving(false);
 				if (res.ok) {
 					closeEditStockModal();
 					// Reload medications to get updated stock
-					loadMeds();
+					await loadMeds();
 				}
 			} catch {
 				// A failed correction keeps the dialog open so it can be retried.
-				if (isObsolete()) return;
+			} finally {
+				// Only one correction is in flight at a time, so settling always ends the saving state.
 				setEditStockSaving(false);
+				editStockInFlightRef.current = false;
 			}
 		},
 		[authFetch, editStockFullBlisters, editStockPartialBlisterPills, editStockLoosePills, closeEditStockModal]
@@ -386,9 +390,8 @@ export function useRefill(): UseRefillReturn {
 	}, [resetRefillForm]);
 
 	const openEditStockModal = useCallback((selectedMed: Medication, coverage: { all: Coverage[] }) => {
-		if (!selectedMed) return;
+		if (!selectedMed || editStockInFlightRef.current) return;
 		editStockGenerationRef.current += 1;
-		setEditStockSaving(false);
 		setEditStockMedication(selectedMed);
 		const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
 		const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);

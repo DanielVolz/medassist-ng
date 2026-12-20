@@ -405,17 +405,27 @@ function isValidTimezone(value: string): boolean {
 	}
 }
 
+/** Canonical zone identifier for an accepted name, so spelling variants map to one value. */
+function canonicalizeTimezone(value: string): string | null {
+	try {
+		return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+	} catch {
+		return null;
+	}
+}
+
 const CLIENT_TIMEZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/;
 
 /**
  * Reads an untrusted client-supplied IANA time zone (the `X-Client-Timezone` header). Anything that is not a
  * single, short, valid zone name is ignored so it can neither be reflected nor influence anything else.
+ * Accepted names are returned in canonical spelling so equivalent spellings share one formatter cache entry.
  */
 export function parseClientTimezone(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const normalized = value.trim();
-	if (!CLIENT_TIMEZONE_PATTERN.test(normalized) || !isValidTimezone(normalized)) return null;
-	return normalized;
+	if (!CLIENT_TIMEZONE_PATTERN.test(normalized)) return null;
+	return canonicalizeTimezone(normalized);
 }
 
 /** Explicit user setting first, then the optional validated client zone, then the server zone. */

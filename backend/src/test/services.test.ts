@@ -78,12 +78,24 @@ describe("Scheduler Utils - Timezone Functions", () => {
 	});
 
 	describe("parseClientTimezone", () => {
-		it.each(["Pacific/Auckland", "America/Argentina/Buenos_Aires", "UTC", "Etc/GMT+5"])("accepts %s", (value) => {
+		it.each(["Pacific/Auckland", "UTC", "Etc/GMT+5"])("accepts %s", (value) => {
 			expect(parseClientTimezone(value)).toBe(value);
+		});
+
+		it("accepts a multi-segment name and is stable across spellings", () => {
+			const canonical = parseClientTimezone("America/Argentina/Buenos_Aires");
+			expect(canonical).not.toBeNull();
+			expect(parseClientTimezone("america/argentina/buenos_aires")).toBe(canonical);
 		});
 
 		it("trims surrounding whitespace", () => {
 			expect(parseClientTimezone(" Pacific/Auckland ")).toBe("Pacific/Auckland");
+		});
+
+		it("returns one canonical identifier for equivalent spellings", () => {
+			expect(parseClientTimezone("pacific/auckland")).toBe("Pacific/Auckland");
+			expect(parseClientTimezone("PACIFIC/AUCKLAND")).toBe("Pacific/Auckland");
+			expect(parseClientTimezone("utc")).toBe(parseClientTimezone("UTC"));
 		});
 
 		it.each([

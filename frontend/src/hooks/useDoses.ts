@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
 import { useFeedback } from "../context/FeedbackContext";
+import { resolveEffectiveDoseRows, toStoredDoseId } from "../utils/dose-id-aliases";
 import { log } from "../utils/logger";
 
 export interface UseDosesReturn {
@@ -24,6 +25,14 @@ export interface UseDosesReturn {
 	undoDoseTaken: (doseId: string) => Promise<void>;
 	undoDoseSkipped: (doseId: string) => Promise<void>;
 	loadTakenDoses: () => Promise<void>;
+}
+
+interface TakenDoseRow {
+	doseId: string;
+	takenAt: number;
+	takenSource?: string;
+	skipped?: boolean;
+	dismissed?: boolean;
 }
 
 interface UseDosesOptions {
@@ -133,14 +142,15 @@ export function useDoses(options: UseDosesOptions = {}): UseDosesReturn {
 				const timestamps = new Map<string, number>();
 				const sources = new Map<string, "manual" | "automatic">();
 				const dismissed = new Set<string>();
-				for (const d of data.doses) {
-					if (d.skipped === true || d.dismissed === true) {
-						dismissed.add(d.doseId);
-					} else {
-						taken.add(d.doseId);
-						timestamps.set(d.doseId, d.takenAt);
-						sources.set(d.doseId, d.takenSource === "automatic" ? "automatic" : "manual");
+				const rows: TakenDoseRow[] = data.doses;
+				for (const { doseId, row, skipped } of resolveEffectiveDoseRows(rows)) {
+					if (skipped) {
+						dismissed.add(doseId);
+						continue;
 					}
+					taken.add(doseId);
+					timestamps.set(doseId, row.takenAt);
+					sources.set(doseId, row.takenSource === "automatic" ? "automatic" : "manual");
 				}
 				setTakenDoses(taken);
 				setTakenDoseTimestamps(timestamps);
@@ -410,7 +420,7 @@ export function useDoses(options: UseDosesOptions = {}): UseDosesReturn {
 			// Send to server
 			let failureStatus: number | null = null;
 			try {
-				const response = await authFetch(`/api/doses/taken/${encodeURIComponent(doseId)}`, {
+				const response = await authFetch(`/api/doses/taken/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 					method: "DELETE",
 				});
 				if (!response.ok) {
@@ -446,7 +456,7 @@ export function useDoses(options: UseDosesOptions = {}): UseDosesReturn {
 
 			let failureStatus: number | null = null;
 			try {
-				const response = await authFetch(`/api/doses/skip/${encodeURIComponent(doseId)}`, {
+				const response = await authFetch(`/api/doses/skip/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 					method: "DELETE",
 				});
 				if (!response.ok) {

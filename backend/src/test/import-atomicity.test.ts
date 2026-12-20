@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { type Client, createClient } from "@libsql/client";
 import Fastify, { type FastifyInstance } from "fastify";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { userSettings } from "../db/schema.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { doseTracking, medications, userSettings } from "../db/schema.js";
+import { computeMedicationCurrentStock } from "../services/current-stock.js";
 import { buildExportSettings, exportUserData } from "../services/export-service.js";
 import {
 	collectImportValidationIssues,
@@ -505,6 +506,215 @@ describe("production import atomicity", () => {
 		expect((await app.inject({ method: "POST", url: "/import", payload: data })).statusCode).toBe(500);
 		expect(await snapshot()).toEqual(before);
 		expect(files()).toEqual(beforeFiles);
+	});
+
+	describe("scheduled dose rows with time zone dependent day keys", () => {
+		const originalTimezone = process.env.TZ;
+		const dose = (fields: Record<string, unknown>) => ({
+			medicationRef: "med-1",
+			scheduleIndex: 0,
+			takenAt: timestamp,
+			...fields,
+		});
+		const importDoseHistory = (doseHistory: unknown[]) =>
+			app.inject({ method: "POST", url: "/import", payload: { ...payload(), doseHistory } });
+		const readDoseRows = async () =>
+			(
+				await client.execute(
+					"SELECT dose_id, dismissed, taken_at, marked_by, taken_source FROM dose_tracking WHERE dose_id NOT LIKE 'as-needed:%'"
+				)
+			).rows;
+		const legacyScheduledTime = () => new Date(2026, 11, 19).toISOString();
+		const canonicalScheduledTime = "2026-12-19T00:00:00.000Z";
+		const secondsOf = (isoTime: string) => new Date(isoTime).getTime() / 1000;
+
+		afterEach(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+
+		it("restores a journal note on the local day of a canonical dose west of UTC", async () => {
+			process.env.TZ = "America/New_York";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", journalNote: "Evening note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			const journal = await client.execute("SELECT scheduled_for FROM intake_journal WHERE note = 'Evening note'");
+			expect(Number(journal.rows[0].scheduled_for)).toBe(new Date(2026, 11, 19).getTime() / 1000);
+		});
+
+		type DoseForm = "legacy" | "canonical";
+		const formRow = (form: DoseForm, dismissed: boolean) =>
+			dose({
+				scheduledTime: form === "legacy" ? legacyScheduledTime() : canonicalScheduledTime,
+				dismissed,
+				markedBy: form,
+			});
+
+		it.each<[string, [DoseForm, boolean], [DoseForm, boolean], DoseForm]>([
+			["a skipped legacy row before a taken canonical row", ["legacy", true], ["canonical", false], "canonical"],
+			["a taken legacy row before a skipped canonical row", ["legacy", false], ["canonical", true], "legacy"],
+			["a skipped canonical row before a taken legacy row", ["canonical", true], ["legacy", false], "legacy"],
+			["a taken canonical row before a skipped legacy row", ["canonical", false], ["legacy", true], "canonical"],
+		])("keeps the taken row for %s of the same dose", async (_title, first, second, expectedMarkedBy) => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([formRow(...first), formRow(...second)]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(response.json().imported.doseHistory).toBe(1);
+			expect(await readDoseRows()).toEqual([
+				expect.objectContaining({
+					dose_id: expect.stringMatching(/^\d+-0-1797638400000$/),
+					dismissed: 0,
+					marked_by: expectedMarkedBy,
+				}),
+			]);
+		});
+
+		describe.each([
+			["the legacy row first", false],
+			["the canonical row first", true],
+		])("with both rows of one dose taken and %s in the file", (_title, canonicalFirst) => {
+			const bothTaken = () => {
+				const legacy = dose({
+					scheduledTime: legacyScheduledTime(),
+					takenAt: "2026-12-19T10:00:00.000Z",
+					markedBy: "legacy person",
+					takenSource: "manual",
+				});
+				const canonical = dose({
+					scheduledTime: canonicalScheduledTime,
+					takenAt: "2026-12-19T14:00:00.000Z",
+					markedBy: "canonical person",
+					takenSource: "notification",
+				});
+				return canonicalFirst ? [canonical, legacy] : [legacy, canonical];
+			};
+
+			it("restores the metadata of the canonical row", async () => {
+				process.env.TZ = "Europe/Berlin";
+
+				const response = await importDoseHistory(bothTaken());
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json().imported.doseHistory).toBe(1);
+				expect(await readDoseRows()).toEqual([
+					expect.objectContaining({
+						taken_at: secondsOf("2026-12-19T14:00:00.000Z"),
+						marked_by: "canonical person",
+						taken_source: "notification",
+					}),
+				]);
+			});
+
+			it("keeps the manual stock a correction between the two taken times produced before the backup", async () => {
+				process.env.TZ = "Europe/Berlin";
+				const data = payload();
+				Object.assign(data.medications[0], {
+					inventory: { packCount: 0, looseTablets: 10 },
+					lastStockCorrectionAt: "2026-12-19T12:00:00.000Z",
+				});
+				const readStock = async () => {
+					const [importedMedication] = await productionDb.db.select().from(medications);
+					const importedDoses = await productionDb.db.select().from(doseTracking);
+					return computeMedicationCurrentStock({
+						medication: importedMedication,
+						doses: importedDoses,
+						stockCalculationMode: "manual",
+					});
+				};
+
+				const response = await app.inject({
+					method: "POST",
+					url: "/import",
+					payload: { ...data, asNeededIntakes: [], doseHistory: bothTaken() },
+				});
+
+				expect(response.statusCode, response.body).toBe(200);
+				// Only the canonical row was taken after the correction, so one dose counts against the 10 tablets.
+				expect(await readStock()).toBe(9);
+			});
+		});
+
+		const readJournal = async () =>
+			(
+				await client.execute(
+					"SELECT d.dismissed, j.note, j.mood FROM intake_journal j JOIN dose_tracking d ON d.id = j.dose_tracking_id"
+				)
+			).rows;
+
+		it("keeps the journal entry of the dropped row when the retained row has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({
+					scheduledTime: new Date(2026, 11, 19).toISOString(),
+					dismissed: true,
+					journalNote: "Dropped row note",
+					journalMood: "good",
+				}),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: false }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([
+				expect.objectContaining({ dismissed: 0, note: "Dropped row note", mood: "good" }),
+			]);
+		});
+
+		it("keeps the retained row's journal entry when both rows have one", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: new Date(2026, 11, 19).toISOString(), dismissed: true, journalNote: "Dropped row note" }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: false, journalNote: "Retained row note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([expect.objectContaining({ dismissed: 0, note: "Retained row note" })]);
+		});
+
+		it("keeps the journal entry of the canonical row of two skipped rows when the legacy row has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				dose({ scheduledTime: new Date(2026, 11, 19).toISOString(), dismissed: true }),
+				dose({ scheduledTime: "2026-12-19T00:00:00.000Z", dismissed: true, journalNote: "Second row note" }),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readJournal()).toEqual([expect.objectContaining({ dismissed: 1, note: "Second row note" })]);
+		});
+
+		it("keeps the canonical row of two skipped rows of the same dose in either file order", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			for (const doseHistory of [
+				[formRow("legacy", true), formRow("canonical", true)],
+				[formRow("canonical", true), formRow("legacy", true)],
+			]) {
+				const response = await importDoseHistory(doseHistory);
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(await readDoseRows()).toEqual([expect.objectContaining({ dismissed: 1, marked_by: "canonical" })]);
+			}
+		});
+
+		it("keeps the journal entry of the legacy row when the retained canonical row of two taken rows has none", async () => {
+			process.env.TZ = "Europe/Berlin";
+
+			const response = await importDoseHistory([
+				{ ...formRow("legacy", false), journalNote: "Legacy row note" },
+				formRow("canonical", false),
+			]);
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await readDoseRows()).toEqual([expect.objectContaining({ dismissed: 0, marked_by: "canonical" })]);
+			expect(await readJournal()).toEqual([expect.objectContaining({ dismissed: 0, note: "Legacy row note" })]);
+		});
 	});
 
 	it.each(["/import/preview", "/import"])("rejects oversized JSON cleanly at %s", async (url) => {

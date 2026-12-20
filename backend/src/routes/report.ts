@@ -1,6 +1,7 @@
 import {
 	AS_NEEDED_QUANTITY_UNITS,
 	type AsNeededQuantityUnit,
+	canonicalizeDoseId,
 	INTAKE_MOODS,
 	type IntakeMood,
 	normalizeIntakeMood,
@@ -13,18 +14,37 @@ import { asNeededIntakeEvents, doseTracking, intakeJournal, medications, refillH
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
+import { loadUserTimezone } from "../services/dose-tracking-service.js";
 import type { AuthUser } from "../types/fastify.js";
+import {
+	buildDoseDateRange,
+	buildDoseDateRangeFromDays,
+	type DoseDateRange,
+	isDoseWithinDateRange,
+	parseCalendarDayKeyMs,
+	parseDoseId,
+	pickEffectiveDoseRow,
+} from "../utils/dose-id.js";
 import {
 	applyOpenApiRouteStandards,
 	genericErrorSchema,
 	validationErrorSchema,
 } from "../utils/openapi-route-standards.js";
 
+const calendarDaySchema = z.string().transform((value, ctx) => {
+	const dayKeyMs = parseCalendarDayKeyMs(value);
+	if (dayKeyMs !== null) return dayKeyMs;
+	ctx.addIssue({ code: "custom", message: "Invalid calendar day, expected YYYY-MM-DD" });
+	return z.NEVER;
+});
+
 const reportDataSchema = z
 	.object({
 		medicationIds: z.array(z.number().int().positive()).min(1).max(100),
 		startDate: z.string().datetime().optional(),
 		endDate: z.string().datetime().optional(),
+		fromDay: calendarDaySchema.optional(),
+		untilDay: calendarDaySchema.optional(),
 		takenByFilter: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
 	})
 	.superRefine((value, ctx) => {
@@ -36,6 +56,33 @@ const reportDataSchema = z
 				code: z.ZodIssueCode.custom,
 				message: "startDate and endDate must be provided together",
 				path: hasStartDate ? ["endDate"] : ["startDate"],
+			});
+			return;
+		}
+
+		const hasFromDay = value.fromDay !== undefined;
+		const hasUntilDay = value.untilDay !== undefined;
+		if (hasFromDay !== hasUntilDay) {
+			ctx.addIssue({
+				code: "custom",
+				message: "fromDay and untilDay must be provided together",
+				path: hasFromDay ? ["untilDay"] : ["fromDay"],
+			});
+			return;
+		}
+		if (hasFromDay && !hasStartDate) {
+			ctx.addIssue({
+				code: "custom",
+				message: "fromDay and untilDay require startDate and endDate",
+				path: ["fromDay"],
+			});
+			return;
+		}
+		if (value.fromDay !== undefined && value.untilDay !== undefined && value.untilDay < value.fromDay) {
+			ctx.addIssue({
+				code: "custom",
+				message: "untilDay must not be before fromDay",
+				path: ["untilDay"],
 			});
 			return;
 		}
@@ -75,6 +122,18 @@ const reportDataBodyOpenApiSchema = {
 			type: "string",
 			format: "date-time",
 		},
+		fromDay: {
+			type: "string",
+			pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+			description:
+				"First calendar day (YYYY-MM-DD, inclusive) whose scheduled doses are reported. Optional; requires startDate and endDate. Without it the days are derived from the instants in the account time zone.",
+		},
+		untilDay: {
+			type: "string",
+			pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+			description:
+				"Calendar day (YYYY-MM-DD, exclusive) after the last reported day. Must be provided with fromDay and not be before it.",
+		},
 		takenByFilter: {
 			type: "array",
 			maxItems: 50,
@@ -85,6 +144,8 @@ const reportDataBodyOpenApiSchema = {
 		medicationIds: [1, 3, 5],
 		startDate: "2026-05-01T00:00:00.000Z",
 		endDate: "2026-06-01T00:00:00.000Z",
+		fromDay: "2026-05-01",
+		untilDay: "2026-06-01",
 		takenByFilter: ["Daniel"],
 	},
 } as const;
@@ -107,28 +168,6 @@ function getDoseTakenByPerson(doseId: string): string | null {
 	const match = trackedDoseIdPattern.exec(doseId);
 	const takenBy = match?.[4]?.trim();
 	return takenBy && takenBy.length > 0 ? takenBy : null;
-}
-
-function getDoseScheduledAtMs(doseId: string): number | null {
-	const match = trackedDoseIdPattern.exec(doseId);
-	if (!match) {
-		return null;
-	}
-
-	const scheduledAtMs = Number.parseInt(match[3], 10);
-	return Number.isNaN(scheduledAtMs) ? null : scheduledAtMs;
-}
-
-function isWithinDateRange(timestampMs: number | null, range: { startMs: number; endMs: number } | null): boolean {
-	if (!range) {
-		return true;
-	}
-
-	if (timestampMs === null) {
-		return false;
-	}
-
-	return timestampMs >= range.startMs && timestampMs < range.endMs;
 }
 
 type AsNeededStatus = "active" | "reversed";
@@ -247,6 +286,22 @@ export async function reportRoutes(app: FastifyInstance) {
 		return authUser.id;
 	}
 
+	async function resolveDateRange(
+		userId: number,
+		startDate: string | undefined,
+		endDate: string | undefined,
+		fromDayKeyMs: number | undefined,
+		untilDayKeyMs: number | undefined
+	): Promise<DoseDateRange | null> {
+		if (!startDate || !endDate) return null;
+		const startMs = new Date(startDate).getTime();
+		const endMs = new Date(endDate).getTime();
+		if (fromDayKeyMs !== undefined && untilDayKeyMs !== undefined) {
+			return buildDoseDateRangeFromDays(startMs, endMs, fromDayKeyMs, untilDayKeyMs);
+		}
+		return buildDoseDateRange(startMs, endMs, await loadUserTimezone(userId));
+	}
+
 	// POST /medications/report-data - Get aggregated dose/refill data for report generation
 	app.post(
 		"/medications/report-data",
@@ -266,17 +321,11 @@ export async function reportRoutes(app: FastifyInstance) {
 			if (!parsed.success) return reply.status(400).send(parsed.error.format());
 
 			const userId = await getUserId(req, reply);
-			const { medicationIds, startDate, endDate, takenByFilter } = parsed.data;
+			const { medicationIds, startDate, endDate, fromDay, untilDay, takenByFilter } = parsed.data;
 			const normalizedTakenByFilter = takenByFilter?.length
 				? new Set(takenByFilter.map((value) => getPersonTagKey(value)))
 				: null;
-			const dateRange =
-				startDate && endDate
-					? {
-							startMs: new Date(startDate).getTime(),
-							endMs: new Date(endDate).getTime(),
-						}
-					: null;
+			const dateRange = await resolveDateRange(userId, startDate, endDate, fromDay, untilDay);
 
 			// Verify all medications belong to this user
 			const userMeds = await db
@@ -311,12 +360,25 @@ export async function reportRoutes(app: FastifyInstance) {
 				.where(eq(doseTracking.userId, userId));
 			const allDoses = await filterScheduledDoseRows(db, userId, doseRows);
 
+			// A legacy and a canonical row can exist for one dose; they are one dose in the report. Rows are grouped by
+			// canonical dose ID so every dose is counted once, with a taken row winning over a skipped sibling.
+			const rowsByCanonicalDoseId = new Map<string, typeof allDoses>();
+			for (const dose of allDoses) {
+				const medId = Number.parseInt(dose.doseId.split("-")[0], 10);
+				if (Number.isNaN(medId) || !medicationIds.includes(medId)) continue;
+				if (!matchesTakenByFilter(dose.doseId, normalizedTakenByFilter)) continue;
+				const parsedDose = parseDoseId(dose.doseId);
+				if (dateRange && (!parsedDose || !isDoseWithinDateRange(parsedDose, dateRange))) continue;
+				const canonicalDoseId = canonicalizeDoseId(dose.doseId);
+				rowsByCanonicalDoseId.set(canonicalDoseId, [...(rowsByCanonicalDoseId.get(canonicalDoseId) ?? []), dose]);
+			}
+
 			// Group doses by medication ID
 			const dosesByMed = new Map<
 				number,
 				{
-					id: number;
-					doseId: string;
+					/** Row ids of the dose with the effective row first; the journal entry may sit on any of them. */
+					rowIds: number[];
 					scheduledAtMs: number | null;
 					takenAt: Date;
 					dismissed: boolean;
@@ -325,22 +387,20 @@ export async function reportRoutes(app: FastifyInstance) {
 				}[]
 			>();
 			const filteredDoseTrackingIds: number[] = [];
-			for (const dose of allDoses) {
-				const medId = Number.parseInt(dose.doseId.split("-")[0], 10);
-				if (Number.isNaN(medId) || !medicationIds.includes(medId)) continue;
-				if (!matchesTakenByFilter(dose.doseId, normalizedTakenByFilter)) continue;
-				const scheduledAtMs = getDoseScheduledAtMs(dose.doseId);
-				if (!isWithinDateRange(scheduledAtMs, dateRange)) continue;
-				if (!dosesByMed.has(medId)) dosesByMed.set(medId, []);
-				filteredDoseTrackingIds.push(dose.id);
-				dosesByMed.get(medId)!.push({
-					id: dose.id,
-					doseId: dose.doseId,
-					scheduledAtMs,
-					takenAt: dose.takenAt,
-					dismissed: dose.dismissed,
-					takenSource: dose.takenSource ?? "manual",
-					takenByPerson: getDoseTakenByPerson(dose.doseId),
+			for (const rows of rowsByCanonicalDoseId.values()) {
+				const effective = pickEffectiveDoseRow(rows);
+				if (!effective) continue;
+				const medId = Number.parseInt(effective.doseId.split("-")[0], 10);
+				const medicationDoses = dosesByMed.get(medId) ?? [];
+				dosesByMed.set(medId, medicationDoses);
+				filteredDoseTrackingIds.push(...rows.map((row) => row.id));
+				medicationDoses.push({
+					rowIds: [effective.id, ...rows.filter((row) => row.id !== effective.id).map((row) => row.id)],
+					scheduledAtMs: parseDoseId(effective.doseId)?.timestampMs ?? null,
+					takenAt: effective.takenAt,
+					dismissed: effective.dismissed,
+					takenSource: effective.takenSource ?? "manual",
+					takenByPerson: getDoseTakenByPerson(effective.doseId),
 				});
 			}
 
@@ -462,7 +522,9 @@ export async function reportRoutes(app: FastifyInstance) {
 				const moodSummary = Object.fromEntries(INTAKE_MOODS.map((mood) => [mood, 0])) as Record<IntakeMood, number>;
 				const journalEntries = doses
 					.map((dose) => {
-						const journal = journalByDoseTrackingId.get(dose.id);
+						// The effective row's entry, else the entry of the sibling row that holds the note.
+						const journalRowId = dose.rowIds.find((rowId) => journalByDoseTrackingId.has(rowId));
+						const journal = journalRowId === undefined ? undefined : journalByDoseTrackingId.get(journalRowId);
 						if (!journal) {
 							return null;
 						}

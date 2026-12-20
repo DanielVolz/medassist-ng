@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { canonicalizeDoseId, getDoseDayKeyMs } from "@medassist/shared";
 import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
@@ -72,9 +73,7 @@ function saveIntakeReminderState(state: IntakeReminderState): void {
 }
 
 function buildDoseIdForIntake(intake: UpcomingIntake & { medicationId: number; blisterIndex: number }): string {
-	const intakeDate = intake.intakeTime;
-	const dateOnlyMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
-	return buildDoseId(intake.medicationId, intake.blisterIndex, dateOnlyMs, intake.takenBy);
+	return buildDoseId(intake.medicationId, intake.blisterIndex, getDoseDayKeyMs(intake.intakeTime), intake.takenBy);
 }
 
 function getIntakeReminderStateKey(
@@ -82,6 +81,32 @@ function getIntakeReminderStateKey(
 	intake: UpcomingIntake & { medicationId: number; blisterIndex: number }
 ): string {
 	return `user_${userId}:dose:${buildDoseIdForIntake(intake)}:${intake.intakeTime.getTime()}`;
+}
+
+/**
+ * Finds a persisted reminder entry under its current key or under the keys earlier versions wrote, so an
+ * upgrade does not repeat reminders that were already sent: the local-midnight dose ID of the server's time
+ * zone, and the medication-name format before dose IDs were part of the key.
+ */
+function findIntakeReminderEntry(
+	state: IntakeReminderState,
+	userId: number,
+	intake: UpcomingIntake & { medicationId: number; blisterIndex: number }
+): IntakeReminderState["reminders"][string] | undefined {
+	const intakeTimeMs = intake.intakeTime.getTime();
+	const intakeDate = intake.intakeTime;
+	const localMidnightMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
+	const localMidnightDoseId = buildDoseId(intake.medicationId, intake.blisterIndex, localMidnightMs, intake.takenBy);
+	const candidateKeys = [
+		getIntakeReminderStateKey(userId, intake),
+		`user_${userId}:dose:${localMidnightDoseId}:${intakeTimeMs}`,
+		`user_${userId}:${intake.medName}:${intakeTimeMs}`,
+	];
+	for (const key of candidateKeys) {
+		const entry = state.reminders[key];
+		if (entry) return entry;
+	}
+	return undefined;
 }
 
 async function getUsernameForLog(userId: number): Promise<string> {
@@ -172,8 +197,11 @@ async function autoMarkDueIntakesAsTaken(
 			)
 		);
 	const scheduledToday = await filterScheduledDoseRows(db, settings.userId, existingToday);
-	const existingDoseIds = new Set(scheduledToday.map((d) => d.doseId));
-	const reservedAnchorDoseIds = await getAsNeededAnchorDoseIds(db, settings.userId);
+	const existingDoseIds = new Set(scheduledToday.map((d) => canonicalizeDoseId(d.doseId)));
+	// Anchors are compared with the canonical dose ID, also when one occupies the legacy form of a scheduled ID.
+	const reservedAnchorDoseIds = new Set(
+		[...(await getAsNeededAnchorDoseIds(db, settings.userId))].map(canonicalizeDoseId)
+	);
 	const trackedDoseRows = await db
 		.select()
 		.from(doseTracking)
@@ -676,8 +704,7 @@ export async function checkAndSendIntakeRemindersForUser(
 
 	for (const intake of allUpcoming) {
 		const key = getIntakeReminderStateKey(settings.userId, intake);
-		const legacyKey = `user_${settings.userId}:${intake.medName}:${intake.intakeTime.getTime()}`;
-		const existingEntry = state.reminders[key] ?? state.reminders[legacyKey];
+		const existingEntry = findIntakeReminderEntry(state, settings.userId, intake);
 		const intakeTimeMs = intake.intakeTime.getTime();
 		const isIntakePast = intakeTimeMs < nowMs;
 
@@ -763,26 +790,18 @@ export async function checkAndSendIntakeRemindersForUser(
 			);
 		const takenToday = await filterScheduledDoseRows(db, settings.userId, takenTodayRows);
 
-		const takenDoseIds = new Set(takenToday.map((d) => d.doseId));
+		const takenDoseIds = new Set(takenToday.map((d) => canonicalizeDoseId(d.doseId)));
 
 		// Filter out reminders for doses that were already taken
 		remindersToSend = remindersToSend.filter((intake) => {
-			// Convert to date-only timestamp (midnight) to match frontend dose ID format
-			const intakeDate = intake.intakeTime;
-			const dateOnlyMs = new Date(intakeDate.getFullYear(), intakeDate.getMonth(), intakeDate.getDate()).getTime();
-
-			// Check both with and without person suffix
-			if (intake.takenBy) {
-				// For person-specific intake, check if that person has taken it
-				const doseId = `${intake.medicationId}-${intake.blisterIndex}-${dateOnlyMs}-${intake.takenBy}`;
-				const isTaken = takenDoseIds.has(doseId);
-				return !isTaken;
-			} else {
-				// For non-person-specific intakes
-				const doseId = `${intake.medicationId}-${intake.blisterIndex}-${dateOnlyMs}`;
-				const isTaken = takenDoseIds.has(doseId);
-				return !isTaken;
-			}
+			if (intake.medicationId === undefined || intake.blisterIndex === undefined) return true;
+			// Stored IDs were canonicalized above, so build the same canonical ID the clients use.
+			const doseId = buildDoseIdForIntake({
+				...intake,
+				medicationId: intake.medicationId,
+				blisterIndex: intake.blisterIndex,
+			});
+			return !takenDoseIds.has(doseId);
 		});
 
 		const filteredOutCount = beforeFilterCount - remindersToSend.length;
@@ -1046,8 +1065,7 @@ export async function checkAndSendIntakeRemindersForUser(
 		// Update or create entries for sent reminders
 		for (const intake of deliveredReminders) {
 			const key = getIntakeReminderStateKey(settings.userId, intake);
-			const legacyKey = `user_${settings.userId}:${intake.medName}:${intake.intakeTime.getTime()}`;
-			const existing = state.reminders[key] ?? state.reminders[legacyKey];
+			const existing = findIntakeReminderEntry(state, settings.userId, intake);
 
 			if (existing) {
 				// Update existing entry

@@ -1,6 +1,6 @@
 import { existsSync, unlinkSync } from "node:fs";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestApp, buildTestSessionCookie, closeTestApp, createTestUser } from "./setup.js";
 
 const { testClient, testDb, testDbPath, mockedEnv } = vi.hoisted(() => {
@@ -370,6 +370,179 @@ describe("Intake journal routes", () => {
 
 		expect(emptyHistoryResponse.statusCode).toBe(200);
 		expect(emptyHistoryResponse.json().entries).toEqual([]);
+	});
+
+	describe("legacy and canonical rows of one dose", () => {
+		const originalTimezone = process.env.TZ;
+		let ownerId: number;
+		let ownerCookie: string;
+		let medicationId: number;
+
+		const canonicalDoseId = () => `${medicationId}-0-${Date.UTC(2026, 1, 3)}-Daniel`;
+		const legacyDoseId = () => `${medicationId}-0-${new Date(2026, 1, 3).getTime()}-Daniel`;
+
+		beforeEach(async () => {
+			// A non-UTC server time zone gives the dose a distinct legacy form.
+			process.env.TZ = "Europe/Berlin";
+			ownerId = await createTestUser(testClient, { username: "journal-sibling-owner" });
+			ownerCookie = await buildTestSessionCookie(app, ownerId, "journal-sibling-owner");
+			medicationId = await seedMedication({ userId: ownerId, name: "Sibling Med" });
+		});
+
+		afterEach(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+
+		async function seedRow(doseId: string, options: { note?: string; dismissed?: boolean; userId?: number } = {}) {
+			const userId = options.userId ?? ownerId;
+			const rowId = await seedTrackedDose({
+				userId,
+				doseId,
+				takenAt: new Date("2026-02-03T08:05:00.000Z"),
+				dismissed: options.dismissed,
+			});
+			const noteSeconds = Math.floor(Date.parse("2026-02-03T08:00:00.000Z") / 1000);
+			if (options.note !== undefined) {
+				await testClient.execute({
+					sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?)",
+					args: [userId, rowId, Number(doseId.split("-")[0]), noteSeconds, options.note, noteSeconds, noteSeconds],
+				});
+			}
+			return rowId;
+		}
+
+		async function readNote(doseId: string, cookie = ownerCookie) {
+			const response = await app.inject({
+				method: "GET",
+				url: `/intake-journal/event/${encodeURIComponent(doseId)}`,
+				headers: { cookie: cookie },
+			});
+			expect(response.statusCode, response.body).toBe(200);
+			return response.json().entry.note as string | null;
+		}
+
+		async function writeNote(doseId: string, note: string) {
+			const response = await app.inject({
+				method: "PUT",
+				url: `/intake-journal/event/${encodeURIComponent(doseId)}`,
+				headers: { cookie: ownerCookie },
+				payload: { note },
+			});
+			expect(response.statusCode, response.body).toBe(200);
+			return response.json().entry.note as string | null;
+		}
+
+		async function journalRows() {
+			const rows = await testClient.execute({
+				sql: "SELECT j.dose_tracking_id AS row_id, j.note FROM intake_journal j WHERE j.user_id = ? ORDER BY j.id",
+				args: [ownerId],
+			});
+			return rows.rows.map((row: { row_id: number; note: string }) => ({ rowId: Number(row.row_id), note: row.note }));
+		}
+
+		it("reads the note of the legacy row through the canonical ID and the other way round", async () => {
+			await seedRow(canonicalDoseId());
+			await seedRow(legacyDoseId(), { note: "legacy note" });
+
+			expect(await readNote(canonicalDoseId())).toBe("legacy note");
+			expect(await readNote(legacyDoseId())).toBe("legacy note");
+		});
+
+		it("reads the note of the canonical row through the legacy ID", async () => {
+			await seedRow(canonicalDoseId(), { note: "canonical note" });
+			await seedRow(legacyDoseId());
+
+			expect(await readNote(legacyDoseId())).toBe("canonical note");
+		});
+
+		it("updates the single entry in place when the note sits on the legacy sibling", async () => {
+			const canonicalRowId = await seedRow(canonicalDoseId());
+			await seedRow(legacyDoseId(), { note: "legacy note" });
+
+			expect(await writeNote(canonicalDoseId(), "updated note")).toBe("updated note");
+
+			expect(await journalRows()).toEqual([{ rowId: canonicalRowId, note: "updated note" }]);
+			expect(await readNote(legacyDoseId())).toBe("updated note");
+		});
+
+		it("updates the single entry when the note sits on the canonical sibling and the legacy ID is used", async () => {
+			const canonicalRowId = await seedRow(canonicalDoseId(), { note: "canonical note" });
+			await seedRow(legacyDoseId());
+
+			expect(await writeNote(legacyDoseId(), "updated note")).toBe("updated note");
+
+			expect(await journalRows()).toEqual([{ rowId: canonicalRowId, note: "updated note" }]);
+		});
+
+		it("moves the note of a skipped sibling to the taken row that decides the dose", async () => {
+			const takenRowId = await seedRow(legacyDoseId());
+			await seedRow(canonicalDoseId(), { note: "note on the skipped row", dismissed: true });
+
+			expect(await readNote(canonicalDoseId())).toBe("note on the skipped row");
+			expect(await writeNote(canonicalDoseId(), "updated note")).toBe("updated note");
+
+			expect(await journalRows()).toEqual([{ rowId: takenRowId, note: "updated note" }]);
+		});
+
+		it("prefers the entry of the effective row when both rows have one", async () => {
+			const canonicalRowId = await seedRow(canonicalDoseId(), { note: "canonical note" });
+			const legacyRowId = await seedRow(legacyDoseId(), { note: "legacy note" });
+
+			expect(await readNote(legacyDoseId())).toBe("canonical note");
+			expect(await writeNote(legacyDoseId(), "updated note")).toBe("updated note");
+
+			expect(await journalRows()).toEqual([
+				{ rowId: canonicalRowId, note: "updated note" },
+				{ rowId: legacyRowId, note: "legacy note" },
+			]);
+		});
+
+		it("deletes the entries of every row so a sibling note does not reappear", async () => {
+			await seedRow(canonicalDoseId(), { note: "canonical note" });
+			await seedRow(legacyDoseId(), { note: "legacy note" });
+
+			const response = await app.inject({
+				method: "DELETE",
+				url: `/intake-journal/event/${encodeURIComponent(canonicalDoseId())}`,
+				headers: { cookie: ownerCookie },
+			});
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(await journalRows()).toEqual([]);
+			expect(await readNote(canonicalDoseId())).toBeNull();
+		});
+
+		it("never reads or changes the entries of another user's rows with the same dose ID", async () => {
+			const otherId = await createTestUser(testClient, { username: "journal-sibling-other" });
+			const otherMedicationId = await seedMedication({ userId: otherId, name: "Other Med" });
+			const ownerRowId = await seedRow(canonicalDoseId());
+			// The other user holds a legacy row for the same dose ID with a note, journaled under its own medication.
+			const otherRowId = await seedTrackedDose({
+				userId: otherId,
+				doseId: legacyDoseId(),
+				takenAt: new Date("2026-02-03T08:05:00.000Z"),
+			});
+			await testClient.execute({
+				sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, ?, 1770000000, '', 'other user note', 1770000000, 1770000000)",
+				args: [otherId, otherRowId, otherMedicationId],
+			});
+
+			expect(await readNote(canonicalDoseId())).toBeNull();
+			expect(await writeNote(canonicalDoseId(), "owner note")).toBe("owner note");
+
+			expect(await journalRows()).toEqual([{ rowId: ownerRowId, note: "owner note" }]);
+			const otherRows = await testClient.execute({
+				sql: "SELECT dose_tracking_id, note FROM intake_journal WHERE user_id = ?",
+				args: [otherId],
+			});
+			expect(
+				otherRows.rows.map((row: { dose_tracking_id: number; note: string }) => [
+					Number(row.dose_tracking_id),
+					row.note,
+				])
+			).toEqual([[otherRowId, "other user note"]]);
+		});
 	});
 
 	it("keeps scheduled DTOs stable while exposing owner-scoped as-needed journal events", async () => {

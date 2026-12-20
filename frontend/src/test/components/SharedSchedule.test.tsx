@@ -125,7 +125,7 @@ function createSharedDataWithTodayDose(referenceNow: Date) {
 	currentDay.setHours(12, 0, 0, 0);
 	const scheduledAt = new Date(currentDay);
 	scheduledAt.setHours(9, 0, 0, 0);
-	const dateOnlyMs = new Date(scheduledAt.getFullYear(), scheduledAt.getMonth(), scheduledAt.getDate()).getTime();
+	const dayKeyMs = Date.UTC(scheduledAt.getFullYear(), scheduledAt.getMonth(), scheduledAt.getDate());
 	const start = `${scheduledAt.getFullYear()}-${String(scheduledAt.getMonth() + 1).padStart(2, "0")}-${String(
 		scheduledAt.getDate()
 	).padStart(
@@ -138,7 +138,7 @@ function createSharedDataWithTodayDose(referenceNow: Date) {
 		takenBy: "Max",
 		scheduleDays: 30,
 		allowJournalNotes: false,
-		automaticDoseId: `1-0-${dateOnlyMs}`,
+		automaticDoseId: `1-0-${dayKeyMs}`,
 		medications: [
 			{
 				id: 1,
@@ -171,7 +171,7 @@ function createSharedDataWithFutureDose(referenceNow: Date) {
 	const scheduledAt = new Date(referenceNow);
 	scheduledAt.setDate(scheduledAt.getDate() + 1);
 	scheduledAt.setHours(9, 0, 0, 0);
-	const dateOnlyMs = new Date(scheduledAt.getFullYear(), scheduledAt.getMonth(), scheduledAt.getDate()).getTime();
+	const dayKeyMs = Date.UTC(scheduledAt.getFullYear(), scheduledAt.getMonth(), scheduledAt.getDate());
 	const start = `${scheduledAt.getFullYear()}-${String(scheduledAt.getMonth() + 1).padStart(2, "0")}-${String(
 		scheduledAt.getDate()
 	).padStart(
@@ -179,7 +179,7 @@ function createSharedDataWithFutureDose(referenceNow: Date) {
 		"0"
 	)}T${String(scheduledAt.getHours()).padStart(2, "0")}:${String(scheduledAt.getMinutes()).padStart(2, "0")}:00`;
 
-	data.automaticDoseId = `1-0-${dateOnlyMs}`;
+	data.automaticDoseId = `1-0-${dayKeyMs}`;
 	data.medications[0].blisters[0].start = start;
 	data.medications[0].intakes[0].start = start;
 	return data;
@@ -691,6 +691,36 @@ describe("SharedSchedule", () => {
 
 		await waitFor(() => {
 			expect(screen.getByText("🤖")).toBeInTheDocument();
+		});
+	});
+
+	it("shows only the taken state when a taken and a skipped row exist for the same shared dose", async () => {
+		const referenceNow = new Date();
+		referenceNow.setHours(12, 0, 0, 0);
+		vi.spyOn(Date, "now").mockReturnValue(referenceNow.getTime());
+		const sharedData = createSharedDataWithTodayDose(referenceNow);
+		const { fetchMock } = createSharedDoseFetchMock({ sharedData });
+		globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+			if (url === "/api/share/token-123/doses" && (init?.method ?? "GET") === "GET") {
+				return {
+					ok: true,
+					json: async () => ({
+						doses: [
+							{ doseId: sharedData.automaticDoseId, dismissed: true, markedBy: null },
+							{ doseId: sharedData.automaticDoseId, dismissed: false, markedBy: "Max" },
+						],
+					}),
+				};
+			}
+			return fetchMock(url, init);
+		}) as unknown as typeof fetch;
+
+		renderSharedSchedule("/share/token-123");
+
+		fireEvent.click(await screen.findByText("dashboard.schedules.allTaken", { exact: false }));
+
+		await waitFor(() => {
+			expect(screen.getAllByRole("button", { name: "dose.undoAction" })).toHaveLength(1);
 		});
 	});
 

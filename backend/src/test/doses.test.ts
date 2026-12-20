@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestApp, closeTestApp } from "./setup.js";
 
 const { testClient, testDb, mockedEnv } = vi.hoisted(() => {
@@ -862,6 +862,93 @@ describe("Dose Tracking API", () => {
 			expect(response.json()).toEqual({
 				error: "Journal notes are not enabled for this share link",
 				code: "NOT_ENABLED",
+			});
+		});
+
+		describe("legacy and canonical rows of one dose", () => {
+			const originalTimezone = process.env.TZ;
+			const token = "dddddddddddddddd";
+			let canonicalDoseId: string;
+			let legacyDoseId: string;
+
+			beforeEach(async () => {
+				// A non-UTC server time zone gives the dose a distinct legacy form.
+				process.env.TZ = "Europe/Berlin";
+				const day = new Date();
+				day.setDate(day.getDate() - 2);
+				const start = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 5, 8, 0, 0, 0);
+				await insertMedication({ id: 9, userId, takenBy: ["Max"], start: start.toISOString().slice(0, 19) });
+				await _insertShareToken(userId, token, "Max", true);
+				canonicalDoseId = `9-0-${Date.UTC(day.getFullYear(), day.getMonth(), day.getDate())}-Max`;
+				legacyDoseId = `9-0-${new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()}-Max`;
+			});
+
+			afterEach(() => {
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			});
+
+			async function insertRowWithNote(doseId: string, note: string | null, ownerId = userId) {
+				const inserted = await testClient.execute({
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, marked_by, dismissed, taken_at, taken_source) VALUES (?, ?, 'Max', 0, ?, 'manual') RETURNING id",
+					args: [ownerId, doseId, Math.floor(Date.now() / 1000)],
+				});
+				const rowId = Number(inserted.rows[0].id);
+				if (note === null) return rowId;
+				await testClient.execute({
+					sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, 9, ?, '', ?, ?, ?)",
+					args: [ownerId, rowId, 1_760_000_000, note, 1_760_000_000, 1_760_000_000],
+				});
+				return rowId;
+			}
+
+			const shareJournalUrl = (doseId: string) => `/share/${token}/journal/event/${encodeURIComponent(doseId)}`;
+
+			it("reads the note of the legacy row through the canonical ID", async () => {
+				await insertRowWithNote(canonicalDoseId, null);
+				await insertRowWithNote(legacyDoseId, "legacy note");
+
+				const response = await app.inject({ method: "GET", url: shareJournalUrl(canonicalDoseId) });
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json().entry.note).toBe("legacy note");
+			});
+
+			it("updates the single entry instead of adding a second one", async () => {
+				const canonicalRowId = await insertRowWithNote(canonicalDoseId, null);
+				await insertRowWithNote(legacyDoseId, "legacy note");
+
+				const response = await app.inject({
+					method: "PUT",
+					url: shareJournalUrl(canonicalDoseId),
+					payload: { note: "updated note" },
+				});
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json().entry.note).toBe("updated note");
+				const rows = await testClient.execute({
+					sql: "SELECT dose_tracking_id, note FROM intake_journal WHERE user_id = ?",
+					args: [userId],
+				});
+				expect(
+					rows.rows.map((row: { dose_tracking_id: number; note: string }) => [Number(row.dose_tracking_id), row.note])
+				).toEqual([[canonicalRowId, "updated note"]]);
+			});
+
+			it("does not expose the note of another user's rows with the same dose ID", async () => {
+				const otherId = await createUser("share-journal-other");
+				await insertMedication({ id: 10, userId: otherId, takenBy: ["Max"], start: "2025-01-01T08:00:00.000" });
+				await insertRowWithNote(canonicalDoseId, null);
+				const otherRowId = await insertRowWithNote(legacyDoseId, null, otherId);
+				await testClient.execute({
+					sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, 10, ?, '', 'other user note', ?, ?)",
+					args: [otherId, otherRowId, 1_760_000_000, 1_760_000_000, 1_760_000_000],
+				});
+
+				const response = await app.inject({ method: "GET", url: shareJournalUrl(canonicalDoseId) });
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json().entry.note).toBeNull();
 			});
 		});
 

@@ -219,7 +219,7 @@ describe("buildSchedulePreview", () => {
 		expect(pastIdsAfter).toEqual(pastIdsBefore);
 	});
 
-	it("dose IDs use date-only timestamp, not full datetime", () => {
+	it("dose IDs use the calendar-date day key, not the full datetime", () => {
 		const meds: Medication[] = [
 			{
 				id: 1,
@@ -239,15 +239,44 @@ describe("buildSchedulePreview", () => {
 		const pastEvents = result.events.filter((e) => e.isPast);
 		expect(pastEvents.length).toBeGreaterThan(0);
 
-		// Each dose ID should use a midnight timestamp (date-only), not the intake time
+		// Each dose ID should use UTC midnight of the occurrence's calendar date, not the intake time
 		for (const event of pastEvents) {
+			const occurrence = new Date(event.when);
 			const parts = event.id.split("-");
-			const timestampMs = parseInt(parts[2], 10);
-			const date = new Date(timestampMs);
-			expect(date.getHours()).toBe(0);
-			expect(date.getMinutes()).toBe(0);
-			expect(date.getSeconds()).toBe(0);
-			expect(date.getMilliseconds()).toBe(0);
+			expect(parseInt(parts[2], 10)).toBe(
+				Date.UTC(occurrence.getFullYear(), occurrence.getMonth(), occurrence.getDate())
+			);
+		}
+	});
+
+	it("builds identical dose IDs for the same calendar date in every time zone", () => {
+		const originalTimezone = process.env.TZ;
+		const med = {
+			id: 7,
+			name: "TestMed",
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 30,
+			looseTablets: 0,
+			takenBy: [],
+			packageType: "blister",
+			blisters: [{ usage: 1, every: 1, start: "2024-03-14T08:00:00" }],
+			updatedAt: null,
+		} as Medication;
+
+		try {
+			const idsByTimezone = ["Europe/Berlin", "America/New_York", "Asia/Tokyo", "Pacific/Auckland"].map((timezone) => {
+				process.env.TZ = timezone;
+				return buildSchedulePreview([med], "en", true).events.map((event) => event.id);
+			});
+
+			for (const ids of idsByTimezone) {
+				expect(ids).toEqual(idsByTimezone[0]);
+			}
+			expect(idsByTimezone[0].length).toBeGreaterThan(0);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
 		}
 	});
 

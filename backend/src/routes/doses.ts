@@ -1,4 +1,4 @@
-import { INTAKE_MOODS, normalizeIntakeMood } from "@medassist/shared";
+import { canonicalizeDoseId, INTAKE_MOODS, normalizeIntakeMood } from "@medassist/shared";
 import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -6,12 +6,18 @@ import { db } from "../db/client.js";
 import { doseTracking, intakeJournal, medications, type shareTokens } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
+import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
 import {
-	filterScheduledDoseRows,
-	getAsNeededAnchorDoseIds,
-	isAsNeededAnchorDoseId,
-} from "../services/as-needed-intakes-service.js";
-import { isDoseOutOfStock, markDoseSkippedForUser, markDoseTakenForUser } from "../services/dose-tracking-service.js";
+	clearSkippedDosesForUser,
+	findDoseTrackingRows,
+	hasAsNeededAnchorForDoses,
+	isDoseOutOfStock,
+	loadTodayDoseDayKeys,
+	markDoseSkippedForUser,
+	markDoseTakenForUser,
+	undoDoseSkippedForUser,
+	unmarkDoseTakenForUser,
+} from "../services/dose-tracking-service.js";
 import {
 	getIntakeJournalForDoseEvent,
 	resolveTrackedDoseEventForUser,
@@ -19,7 +25,14 @@ import {
 } from "../services/intake-journal-service.js";
 import { getActiveShareToken, shareTokenRateLimitKey } from "../services/share-token-service.js";
 import type { AuthUser } from "../types/fastify.js";
-import { type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
+import {
+	getDoseDayPosition,
+	isFutureDoseDay,
+	type ParsedDoseId,
+	parseDoseId,
+	pickEffectiveDoseRow,
+	type TodayDoseDayKeys,
+} from "../utils/dose-id.js";
 import { toLocalDateTimeOffsetString } from "../utils/local-date-time.js";
 import {
 	applyOpenApiRouteStandards,
@@ -29,6 +42,8 @@ import {
 } from "../utils/openapi-route-standards.js";
 import { tokenFingerprint, valueFingerprint } from "../utils/redaction.js";
 import { normalizeMedicationSchedule, personTakesMedication } from "../utils/scheduler-utils.js";
+
+const DAY_MS = 86_400_000;
 
 // =============================================================================
 // Validation Schemas
@@ -188,14 +203,15 @@ async function loadShareVisibleMedicationMap(
 function validateShareDoseIdWithMedicationMap(
 	share: typeof shareTokens.$inferSelect,
 	doseId: string,
-	medicationById: Map<number, MedicationRow>
+	medicationById: Map<number, MedicationRow>,
+	today: TodayDoseDayKeys
 ): boolean {
 	const parsedDose = parseDoseId(doseId);
 	if (!parsedDose) {
 		return false;
 	}
 
-	if (!isDoseInsideShareScheduleWindow(share, parsedDose)) {
+	if (!isDoseInsideShareScheduleWindow(share, parsedDose, today)) {
 		return false;
 	}
 
@@ -228,10 +244,14 @@ function validateShareDoseIdWithMedicationMap(
 	return expectedPersons.includes(parsedDose.personSuffix);
 }
 
-async function validateShareDoseId(share: typeof shareTokens.$inferSelect, doseId: string): Promise<boolean> {
-	if (await isAsNeededAnchorDoseId(db, share.userId, doseId)) return false;
+async function validateShareDoseId(
+	share: typeof shareTokens.$inferSelect,
+	doseId: string,
+	today: TodayDoseDayKeys
+): Promise<boolean> {
+	if (await hasAsNeededAnchorForDoses(share.userId, [doseId])) return false;
 	const medicationById = await loadShareVisibleMedicationMap(share);
-	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById);
+	return validateShareDoseIdWithMedicationMap(share, doseId, medicationById, today);
 }
 
 function hasShareWriteAccess(share: typeof shareTokens.$inferSelect): boolean {
@@ -252,26 +272,17 @@ function logShareDoseDebug(
 	);
 }
 
-function getLocalDayStartMs(value: Date | number): number {
-	const date = typeof value === "number" ? new Date(value) : new Date(value.getTime());
-	date.setHours(0, 0, 0, 0);
-	return date.getTime();
-}
-
-function isDoseInsideShareScheduleWindow(share: typeof shareTokens.$inferSelect, parsedDose: ParsedDoseId): boolean {
+function isDoseInsideShareScheduleWindow(
+	share: typeof shareTokens.$inferSelect,
+	parsedDose: ParsedDoseId,
+	today: TodayDoseDayKeys
+): boolean {
 	const scheduleDays = Math.max(1, share.scheduleDays ?? 30);
-	const todayStart = getLocalDayStartMs(new Date());
-	const earliestVisible = new Date(todayStart);
-	earliestVisible.setDate(earliestVisible.getDate() - (scheduleDays - 1));
-	const latestVisibleExclusive = new Date(todayStart);
-	latestVisibleExclusive.setDate(latestVisibleExclusive.getDate() + scheduleDays);
-	const doseDayStart = getLocalDayStartMs(parsedDose.timestampMs);
+	const { doseDayKeyMs, todayDayKeyMs } = getDoseDayPosition(parsedDose, today);
+	const earliestVisible = todayDayKeyMs - (scheduleDays - 1) * DAY_MS;
+	const latestVisibleExclusive = todayDayKeyMs + scheduleDays * DAY_MS;
 
-	return doseDayStart >= earliestVisible.getTime() && doseDayStart < latestVisibleExclusive.getTime();
-}
-
-function isFutureDoseDay(parsedDose: ParsedDoseId): boolean {
-	return getLocalDayStartMs(parsedDose.timestampMs) > getLocalDayStartMs(new Date());
+	return doseDayKeyMs >= earliestVisible && doseDayKeyMs < latestVisibleExclusive;
 }
 
 function getExpectedShareMarkedBy(share: typeof shareTokens.$inferSelect, parsedDose: ParsedDoseId): string {
@@ -286,28 +297,6 @@ function isDoseMarkedOutsideShareLink(
 ): boolean {
 	if (existing.dismissed) return false;
 	return existing.markedBy !== getExpectedShareMarkedBy(share, parsedDose);
-}
-
-async function undoDoseSkippedForUser(input: { userId: number; doseId: string }): Promise<boolean | "invalid"> {
-	if (await isAsNeededAnchorDoseId(db, input.userId, input.doseId)) return "invalid";
-	const [existing] = await db
-		.select()
-		.from(doseTracking)
-		.where(and(eq(doseTracking.userId, input.userId), eq(doseTracking.doseId, input.doseId)));
-
-	if (!existing?.dismissed) {
-		return false;
-	}
-
-	const hasRealTakenTimestamp =
-		existing.takenAt instanceof Date ? existing.takenAt.getTime() > 0 : Boolean(existing.takenAt);
-	if (existing.markedBy !== null || hasRealTakenTimestamp) {
-		await db.update(doseTracking).set({ dismissed: false }).where(eq(doseTracking.id, existing.id));
-		return true;
-	}
-
-	await db.delete(doseTracking).where(eq(doseTracking.id, existing.id));
-	return true;
 }
 
 function buildSharedJournalEntryDto(input: {
@@ -483,23 +472,12 @@ export async function doseRoutes(app: FastifyInstance) {
 			const userId = await getUserId(request, reply);
 
 			const { doseId } = request.params;
-			if (await isAsNeededAnchorDoseId(db, userId, doseId)) {
+			if (await hasAsNeededAnchorForDoses(userId, [doseId])) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
 
-			// Check if this dose was dismissed
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, userId), eq(doseTracking.doseId, doseId)));
-
-			if (existing?.dismissed) {
-				// Already dismissed - keep the record as-is
-				// The dose stays dismissed, we just acknowledge the undo request
-			} else {
-				// Not dismissed - delete the record entirely
-				await db.delete(doseTracking).where(and(eq(doseTracking.userId, userId), eq(doseTracking.doseId, doseId)));
-			}
+			// A dismissed record stays as-is; the undo request is acknowledged without removing it
+			await unmarkDoseTakenForUser({ userId, doseId });
 
 			return { success: true };
 		}
@@ -545,7 +523,7 @@ export async function doseRoutes(app: FastifyInstance) {
 
 			const { doseId } = parsed.data;
 			const parsedDose = parseDoseId(doseId);
-			if (parsedDose && isFutureDoseDay(parsedDose)) {
+			if (parsedDose && isFutureDoseDay(parsedDose, await loadTodayDoseDayKeys(userId))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped",
 					code: "FUTURE_DOSE",
@@ -643,12 +621,13 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const { doseIds } = parsed.data;
-			if ((await getAsNeededAnchorDoseIds(db, userId, doseIds)).size > 0) {
+			if (await hasAsNeededAnchorForDoses(userId, doseIds)) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
+			const today = await loadTodayDoseDayKeys(userId);
 			const hasFutureDose = doseIds.some((doseId) => {
 				const parsedDose = parseDoseId(doseId);
-				return parsedDose ? isFutureDoseDay(parsedDose) : false;
+				return parsedDose ? isFutureDoseDay(parsedDose, today) : false;
 			});
 			if (hasFutureDose) {
 				return reply.status(409).send({
@@ -699,27 +678,10 @@ export async function doseRoutes(app: FastifyInstance) {
 		async (request, reply) => {
 			const userId = await getUserId(request, reply);
 
-			// Delete all dismissed-only records (not taken ones)
-			// For taken+dismissed, just remove the dismissed flag
-			const allDismissed = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, userId), eq(doseTracking.dismissed, true)));
-			const dismissed = await filterScheduledDoseRows(db, userId, allDismissed);
+			// Skipped-only doses are deleted; a dose that also kept its taken record returns to taken
+			const clearedCount = await clearSkippedDosesForUser(userId);
 
-			for (const d of dismissed) {
-				const hasRealTakenTimestamp = d.takenAt instanceof Date ? d.takenAt.getTime() > 0 : Boolean(d.takenAt);
-
-				if (d.markedBy !== null || hasRealTakenTimestamp) {
-					// This was also marked as taken - just remove dismissed flag
-					await db.update(doseTracking).set({ dismissed: false }).where(eq(doseTracking.id, d.id));
-				} else {
-					// This was only dismissed - delete it
-					await db.delete(doseTracking).where(eq(doseTracking.id, d.id));
-				}
-			}
-
-			return { success: true, clearedCount: dismissed.length };
+			return { success: true, clearedCount };
 		}
 	);
 
@@ -767,8 +729,9 @@ export async function doseRoutes(app: FastifyInstance) {
 					.where(and(eq(doseTracking.userId, share.userId), medicationDoseFilter));
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
+			const today = await loadTodayDoseDayKeys(share.userId);
 			const visibleDoses = scheduledDoses.filter((dose) =>
-				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById)
+				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, today)
 			);
 
 			const journalDoseTrackingIds = new Set<number>();
@@ -844,7 +807,8 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
 			}
@@ -921,7 +885,8 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
 			}
@@ -1029,7 +994,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(400).send({ error: getValidationErrorMessage(parsed.error) });
 			}
 
-			const { doseId } = parsed.data;
+			const doseId = canonicalizeDoseId(parsed.data.doseId);
 			const { share, reason } = await getActiveShareToken(token);
 			if (!share || reason !== "ok") {
 				request.log.warn(
@@ -1052,7 +1017,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in skip request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1067,18 +1033,16 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose)) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, today)) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped via share link",
 					code: "FUTURE_DOSE",
 				});
 			}
 
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
-			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			// Legacy and canonical rows of one dose can coexist; none may have been taken outside this link
+			const existingRows = await findDoseTrackingRows(share.userId, doseId);
+			if (parsedShareDose && existingRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 				return reply.status(409).send({
 					error: "Dose was already marked as taken in the main app",
 					code: "MAIN_APP_TAKEN",
@@ -1160,7 +1124,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in undo skip request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1223,7 +1188,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			}
 
-			const { doseId } = parsed.data;
+			const doseId = canonicalizeDoseId(parsed.data.doseId);
 
 			const { share, reason } = await getActiveShareToken(token);
 			if (!share || reason !== "ok") {
@@ -1247,7 +1212,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in mark request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1262,7 +1228,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (parsedShareDose && isFutureDoseDay(parsedShareDose)) {
+			if (parsedShareDose && isFutureDoseDay(parsedShareDose, today)) {
 				return reply.status(409).send({
 					error: "Future doses cannot be marked as taken via share link",
 					code: "FUTURE_DOSE",
@@ -1270,13 +1236,10 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			// Check if already marked
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+			const existingRows = await findDoseTrackingRows(share.userId, doseId);
 
-			if (existing) {
-				if (parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			if (existingRows.length > 0) {
+				if (parsedShareDose && existingRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 					return reply.status(409).send({
 						error: "Dose was already marked as taken in the main app",
 						code: "MAIN_APP_TAKEN",
@@ -1383,7 +1346,8 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const isValidShareDoseId = await validateShareDoseId(share, doseId);
+			const today = await loadTodayDoseDayKeys(share.userId);
+			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
 					`[ShareDose] Rejected invalid dose in unmark request: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
@@ -1397,14 +1361,12 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId" });
 			}
 
-			// Check if this dose was dismissed
-			const [existing] = await db
-				.select()
-				.from(doseTracking)
-				.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+			// Legacy and canonical rows of one dose can coexist; none may have been taken outside this link
+			const doseRows = await findDoseTrackingRows(share.userId, doseId);
+			const existing = pickEffectiveDoseRow(doseRows);
 
 			const parsedShareDose = parseDoseId(doseId);
-			if (existing && parsedShareDose && isDoseMarkedOutsideShareLink(share, parsedShareDose, existing)) {
+			if (parsedShareDose && doseRows.some((row) => isDoseMarkedOutsideShareLink(share, parsedShareDose, row))) {
 				return reply.status(409).send({
 					error: "Dose was already marked as taken in the main app",
 					code: "MAIN_APP_TAKEN",
@@ -1412,7 +1374,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 
 			if (existing?.dismissed) {
-				// Already dismissed - keep the record as-is
+				// Skipped only (no taken row under any ID form) - keep the record as-is
 				logShareDoseDebug(request, "[ShareDose] Unmark ignored for dismissed dose", {
 					token,
 					doseId,
@@ -1421,9 +1383,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				});
 			} else {
 				// Not dismissed - delete the record entirely
-				await db
-					.delete(doseTracking)
-					.where(and(eq(doseTracking.userId, share.userId), eq(doseTracking.doseId, doseId)));
+				await unmarkDoseTakenForUser({ userId: share.userId, doseId });
 				request.log.info(
 					`[ShareDose] Dose unmarked via share link: tokenFingerprint=${fingerprint}, ownerUserId=${share.userId}, doseIdFingerprint=${valueFingerprint(doseId)}`
 				);

@@ -208,18 +208,20 @@ describe("refill Idempotency-Key", () => {
 		// The route enters the write transaction only after its unlocked lookup, so four calls prove that all
 		// requests have passed that lookup and are queued behind the blocker. This replaces a timing guess.
 		const writeEntries = vi.spyOn(dbClient, "withImmediateWriteTransaction");
-		let responses: Awaited<ReturnType<typeof refill>>[];
+		const pending = Array.from({ length: 4 }, () =>
+			refill(medicationId, { packsAdded: 1 }, { "idempotency-key": KEY })
+		);
 		try {
-			const pending = Array.from({ length: 4 }, () =>
-				refill(medicationId, { packsAdded: 1 }, { "idempotency-key": KEY })
-			);
 			await vi.waitFor(() => expect(writeEntries).toHaveBeenCalledTimes(4), { timeout: 5000 });
+		} finally {
+			// Also on a timeout: the writer must be released and every request settled so later tests and the
+			// teardown are not left waiting on the held write transaction.
 			releaseWriter();
 			await blocker;
-			responses = await Promise.all(pending);
-		} finally {
+			await Promise.allSettled(pending);
 			writeEntries.mockRestore();
 		}
+		const responses = await Promise.all(pending);
 
 		expect(responses.map((response) => response.statusCode)).toEqual([200, 200, 200, 200]);
 		expect(responses.filter((response) => response.headers["idempotent-replay"] === "true")).toHaveLength(3);

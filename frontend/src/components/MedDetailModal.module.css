@@ -420,6 +420,19 @@
 	border-color: color-mix(in srgb, var(--warning) 82%, var(--border-secondary));
 }
 
+/* The warning colors above must not make a blocked stock correction look available. */
+.icon-stock-correction:disabled,
+.icon-stock-correction:disabled:hover,
+[data-theme="light"] .icon-stock-correction:disabled,
+[data-theme="light"] .icon-stock-correction:disabled:hover {
+	background: var(--bg-tertiary);
+	border-color: var(--border-secondary);
+	color: var(--text-muted);
+	box-shadow: none;
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
 /* Clickable avatar wrapper */
 .med-detail-avatar-wrapper {
 	position: relative;

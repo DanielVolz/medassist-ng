@@ -9,7 +9,7 @@
 /* biome-ignore-all lint/a11y/noLabelWithoutControl: modal uses label-styled wrappers with custom interactive rows */
 /* biome-ignore-all lint/style/noNestedTernary: stock/preview rendering keeps explicit branch mapping */
 
-import { ActionIcon, Alert } from "@mantine/core";
+import { ActionIcon, Alert, Stack } from "@mantine/core";
 import {
 	AlertTriangle,
 	Bell,
@@ -869,12 +869,14 @@ export function MedDetailModal({
 				<div className={classes["med-detail-body"]}>
 					{refreshFailed && (
 						<Alert mb="md" color="yellow" variant="light" role="alert" title={t("refill.stockRefreshFailed.title")}>
-							{t("refill.stockRefreshFailed.message")}
-							{onRetryRefresh && (
-								<AppButton type="button" tone="secondary" size="xs" onClick={retryRefresh} disabled={retryingRefresh}>
-									{t("common.retry")}
-								</AppButton>
-							)}
+							<Stack gap="xs" align="flex-start">
+								<span>{t("refill.stockRefreshFailed.message")}</span>
+								{onRetryRefresh && (
+									<AppButton type="button" tone="secondary" size="xs" onClick={retryRefresh} disabled={retryingRefresh}>
+										{t("common.retry")}
+									</AppButton>
+								)}
+							</Stack>
 						</Alert>
 					)}
 					{/* Header */}

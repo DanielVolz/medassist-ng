@@ -689,6 +689,26 @@ describe("MedDetailModal actions", () => {
 		expect(screen.getByRole("button", { name: "common.retry" })).toBeEnabled();
 	});
 
+	it("shows the refresh notice message and its retry action on separate lines", () => {
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={vi.fn()} />);
+
+		const message = screen.getByText("refill.stockRefreshFailed.message");
+		const retry = screen.getByRole("button", { name: "common.retry" });
+
+		expect(message).not.toContainElement(retry);
+		expect(message.parentElement).toContainElement(retry);
+	});
+
+	it("marks the blocked stock correction opener as disabled with its disabled style hook", () => {
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={vi.fn()} />);
+
+		const stockCorrection = screen.getByRole("button", { name: /editStock\.buttonLabel/i });
+
+		expect(stockCorrection).toBeDisabled();
+		expect(stockCorrection).toHaveAttribute("data-disabled", "true");
+		expect(stockCorrection.className).toContain("icon-stock-correction");
+	});
+
 	it("disables both stock openers while a refill is saving", () => {
 		render(<MedDetailModal {...defaultProps} refillSaving={true} />);
 

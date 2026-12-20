@@ -160,6 +160,51 @@ describe("AuthProvider", () => {
 		expect(new Headers(requestInit.headers).get("x-correlation-id")).toMatch(/^fe-api-/);
 	});
 
+	describe("authFetch failure logging", () => {
+		async function renderAuthFetch() {
+			vi.clearAllMocks();
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve({ authEnabled: false, formLoginEnabled: true }),
+			});
+			const { result } = renderHook(() => useAuth(), { wrapper });
+			await waitFor(() => {
+				expect(result.current.loading).toBe(false);
+			});
+			return result;
+		}
+
+		it("does not log an aborted request as an error", async () => {
+			const result = await renderAuthFetch();
+			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			const controller = new AbortController();
+			controller.abort("cleared");
+			(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
+
+			await expect(result.current.authFetch("/api/medications", { signal: controller.signal })).rejects.toThrow();
+
+			expect(errorSpy).not.toHaveBeenCalled();
+			errorSpy.mockRestore();
+		});
+
+		it("still logs a genuine network error as an error", async () => {
+			const result = await renderAuthFetch();
+			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			const controller = new AbortController();
+			(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+			await expect(result.current.authFetch("/api/medications", { signal: controller.signal })).rejects.toThrow(
+				"Failed to fetch"
+			);
+
+			expect(errorSpy).toHaveBeenCalledWith(
+				"[Auth] API request failed",
+				expect.objectContaining({ method: "GET", path: "/api/medications", error: "Failed to fetch" })
+			);
+			errorSpy.mockRestore();
+		});
+	});
+
 	it("authFetch logs user out when refresh fails", async () => {
 		vi.clearAllMocks();
 		(global.fetch as ReturnType<typeof vi.fn>)

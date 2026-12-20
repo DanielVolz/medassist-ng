@@ -3,10 +3,11 @@ import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { doseTracking, intakeJournal, medications, type shareTokens } from "../db/schema.js";
+import { doseTracking, intakeJournal, medications, type shareTokens, userSettings } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
+import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "../services/as-needed-intakes-service.js";
+import { computeMedicationStocks } from "../services/current-stock.js";
 import {
 	clearSkippedDosesForUser,
 	findDoseTrackingRows,
@@ -41,9 +42,17 @@ import {
 	validationErrorSchema,
 } from "../utils/openapi-route-standards.js";
 import { tokenFingerprint, valueFingerprint } from "../utils/redaction.js";
-import { normalizeMedicationSchedule, personTakesMedication } from "../utils/scheduler-utils.js";
+import { normalizeMedicationSchedule, parseClientTimezone, personTakesMedication } from "../utils/scheduler-utils.js";
 
 const DAY_MS = 86_400_000;
+
+/**
+ * "Today" for the day guards. The browser's time zone (`X-Client-Timezone`) only matters when the user has no
+ * explicit time zone setting; it is never stored.
+ */
+function loadTodayForRequest(userId: number, request: FastifyRequest): Promise<TodayDoseDayKeys> {
+	return loadTodayDoseDayKeys(userId, parseClientTimezone(request.headers["x-client-timezone"]));
+}
 
 // =============================================================================
 // Validation Schemas
@@ -98,6 +107,25 @@ const doseReadResponseSchema = {
 					takenSource: { type: "string" },
 					dismissed: { type: "boolean" },
 					hasJournalNote: { type: "boolean" },
+				},
+			},
+		},
+	},
+} as const;
+
+const ownerDoseReadResponseSchema = {
+	type: "object",
+	properties: {
+		...doseReadResponseSchema.properties,
+		stock: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["medicationId", "currentStock", "currentStockExact"],
+				properties: {
+					medicationId: { type: "integer" },
+					currentStock: { type: "integer" },
+					currentStockExact: { type: "number" },
 				},
 			},
 		},
@@ -355,7 +383,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				tags: ["doses"],
 				security: protectedEndpointSecurity,
 				response: {
-					200: doseReadResponseSchema,
+					200: ownerDoseReadResponseSchema,
 					401: genericErrorSchema,
 				},
 			},
@@ -369,6 +397,18 @@ export async function doseRoutes(app: FastifyInstance) {
 			const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
 			const doses = await filterScheduledDoseRows(db, userId, allDoses);
 
+			// Stock is computed from the same dose rows as the response, so the client never mixes two states.
+			const userMedications = await db.select().from(medications).where(eq(medications.userId, userId));
+			const [settings] = await db
+				.select({ stockCalculationMode: userSettings.stockCalculationMode })
+				.from(userSettings)
+				.where(eq(userSettings.userId, userId));
+			const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
+				db,
+				userId,
+				userMedications.map((medication) => medication.id)
+			);
+
 			return {
 				doses: doses.map((d) => ({
 					doseId: d.doseId,
@@ -377,6 +417,12 @@ export async function doseRoutes(app: FastifyInstance) {
 					takenSource: d.takenSource ?? "manual",
 					dismissed: d.dismissed ?? false,
 				})),
+				stock: computeMedicationStocks({
+					medications: userMedications,
+					doses,
+					stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
+					asNeededStockEffectsMilli,
+				}),
 			};
 		}
 	);
@@ -431,6 +477,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				doseId,
 				source: "manual",
 				markedBy: null,
+				today: await loadTodayForRequest(userId, request),
 			});
 
 			if (!result.success) {
@@ -525,7 +572,7 @@ export async function doseRoutes(app: FastifyInstance) {
 
 			const { doseId } = parsed.data;
 			const parsedDose = parseDoseId(doseId);
-			if (parsedDose && isFutureDoseDay(parsedDose, await loadTodayDoseDayKeys(userId))) {
+			if (parsedDose && isFutureDoseDay(parsedDose, await loadTodayForRequest(userId, request))) {
 				return reply.status(409).send({
 					error: "Future doses cannot be skipped",
 					code: "FUTURE_DOSE",
@@ -626,7 +673,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			if (await hasAsNeededAnchorForDoses(userId, doseIds)) {
 				return reply.status(400).send({ error: "Invalid dose ID", code: "INVALID_DOSE" });
 			}
-			const today = await loadTodayDoseDayKeys(userId);
+			const today = await loadTodayForRequest(userId, request);
 			const hasFutureDose = doseIds.some((doseId) => {
 				const parsedDose = parseDoseId(doseId);
 				return parsedDose ? isFutureDoseDay(parsedDose, today) : false;
@@ -731,7 +778,7 @@ export async function doseRoutes(app: FastifyInstance) {
 					.where(and(eq(doseTracking.userId, share.userId), medicationDoseFilter));
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			// Same record-level contract as GET /doses/taken: every row is returned, the client resolves the effective state.
 			const visibleDoses = scheduledDoses.filter((dose) =>
 				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, today)
@@ -810,7 +857,7 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
@@ -888,7 +935,7 @@ export async function doseRoutes(app: FastifyInstance) {
 					.send({ error: "Journal notes are not enabled for this share link", code: "NOT_ENABLED" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				return reply.status(400).send({ error: "Invalid or unauthorized doseId", code: "INVALID_DOSE" });
@@ -1020,7 +1067,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
@@ -1127,7 +1174,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
@@ -1215,7 +1262,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(
@@ -1349,7 +1396,7 @@ export async function doseRoutes(app: FastifyInstance) {
 				return reply.status(403).send({ error: "Share link is read-only", code: "READ_ONLY" });
 			}
 
-			const today = await loadTodayDoseDayKeys(share.userId);
+			const today = await loadTodayForRequest(share.userId, request);
 			const isValidShareDoseId = await validateShareDoseId(share, doseId, today);
 			if (!isValidShareDoseId) {
 				request.log.warn(

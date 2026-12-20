@@ -56,18 +56,21 @@ function isDoseTrackingUniqueConflict(error: unknown): boolean {
 	return message.includes("unique") && message.includes("dose_tracking");
 }
 
-/** The user's configured time zone, which decides which calendar day a dose ID refers to as "today". */
-export async function loadUserTimezone(userId: number): Promise<string> {
+/**
+ * The time zone that decides which calendar day a dose ID refers to as "today": the user's configured zone,
+ * else the caller's already validated client zone, else the server zone.
+ */
+export async function loadUserTimezone(userId: number, clientTimezone?: string | null): Promise<string> {
 	const [settings] = await db
 		.select({ timezone: userSettings.timezone })
 		.from(userSettings)
 		.where(eq(userSettings.userId, userId));
-	return getEffectiveTimezone(settings?.timezone);
+	return getEffectiveTimezone(settings?.timezone, clientTimezone);
 }
 
 /** "Today" for the user's calendar; load once per request or batch and pass it to the per-dose checks. */
-export async function loadTodayDoseDayKeys(userId: number): Promise<TodayDoseDayKeys> {
-	return getTodayDoseDayKeys(await loadUserTimezone(userId));
+export async function loadTodayDoseDayKeys(userId: number, clientTimezone?: string | null): Promise<TodayDoseDayKeys> {
+	return getTodayDoseDayKeys(await loadUserTimezone(userId, clientTimezone));
 }
 
 /**

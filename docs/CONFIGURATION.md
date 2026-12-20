@@ -10,7 +10,7 @@ Configure MedAssist with environment variables in `.env`. Start from `.env.examp
 | `PGID` | `1000` | Group ID for container file permissions |
 | `PORT` | `3000` | Backend API port |
 | `CORS_ORIGINS` | `http://localhost:5173,http://localhost:4174` | Allowed origins for CORS. The backend schema default covers local Vite development and the Docker Compose quickstart; `.env.example` sets only the Docker quickstart origin. |
-| `TZ` | `Europe/Berlin` | Server default timezone for scheduled reminders |
+| `TZ` | `Europe/Berlin` | Server default timezone for scheduled reminders. When unset, the operating system's time zone is used, then UTC. |
 | `PUBLIC_APP_URL` | — | Public base URL for notification action and share links. Strongly recommended for any deployment used from another device; do not point this to `localhost` or an internal Docker hostname. Local Vite development also allows this hostname automatically. |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error`, or `silent` |
 | `SENSITIVE_LOGGING_ENABLED` | `false` | Allows sensitive dose/person details only in debug logging paths. Leave disabled outside local troubleshooting. |
@@ -242,7 +242,17 @@ headers must also allow the provider's image host.
 | `REMINDER_MINUTES_BEFORE` | `15` | Minutes before intake to send reminder |
 | `EXPIRY_WARNING_DAYS` | `30` | Days before expiry warning |
 
-Reminder timing uses IANA timezones. `TZ` is the server default. Users can override it in Settings.
+Reminder timing uses IANA timezones. `TZ` is the server default (falling back to the operating system's time zone, then UTC). Users can override it in Settings.
+
+### Time zone for "today" checks on doses
+
+Dose IDs carry the calendar day of the browser that created them, and the server rejects doses of a later day (`FUTURE_DOSE`) and share requests outside the link's schedule window. The server resolves "today" for these checks in this order:
+
+1. The explicit time zone saved in Settings.
+2. The browser's IANA time zone, sent by the web app as the `X-Client-Timezone` request header (for example `Pacific/Auckland`). API clients may send it too.
+3. The server default (`TZ`, then the operating system's time zone, then UTC).
+
+The header is untrusted input: values that are not one valid IANA zone name of at most 64 characters are ignored. It is used only for these day checks, is never stored, and does not change reminder times; notification action links have no browser and use steps 1 and 3. Cross-origin deployments need no extra CORS configuration for it.
 
 These values are runtime defaults. User-specific settings can override reminder behavior after first save.
 

@@ -780,6 +780,32 @@ describe("SharedSchedule", () => {
 		});
 	});
 
+	it("sends the browser time zone with shared dose reads and writes", async () => {
+		const referenceNow = new Date();
+		referenceNow.setHours(12, 0, 0, 0);
+		vi.spyOn(Date, "now").mockReturnValue(referenceNow.getTime());
+		const sharedData = createSharedDataWithTodayDose(referenceNow);
+		const { fetchMock } = createSharedDoseFetchMock({ sharedData });
+		globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+		renderSharedSchedule("/share/token-123");
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "dose.skip" })).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "dose.skip" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "dose.undoAction" })).toBeInTheDocument();
+		});
+
+		const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		const doseCalls = fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/share/token-123/doses"));
+		expect(doseCalls.map(([, init]) => init?.method ?? "GET")).toEqual(expect.arrayContaining(["GET", "POST"]));
+		for (const [, init] of doseCalls) {
+			expect(new Headers(init?.headers).get("x-client-timezone")).toBe(timezone);
+		}
+	});
+
 	it("explains that future shared doses cannot be taken or skipped", async () => {
 		const referenceNow = new Date();
 		referenceNow.setHours(12, 0, 0, 0);

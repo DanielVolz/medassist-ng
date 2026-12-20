@@ -204,8 +204,8 @@ describe("time zone independent dose IDs", () => {
 			{ name: "share skip", url: `/share/${SHARE_TOKEN}/doses/skip`, body: (doseId: string) => ({ doseId }) },
 		];
 
-		async function post(route: (typeof mutationRoutes)[number], doseId: string) {
-			return app.inject({ method: "POST", url: route.url, payload: route.body(doseId) });
+		async function post(route: (typeof mutationRoutes)[number], doseId: string, headers?: Record<string, string>) {
+			return app.inject({ method: "POST", url: route.url, payload: route.body(doseId), headers });
 		}
 
 		beforeEach(async () => {
@@ -269,6 +269,81 @@ describe("time zone independent dose IDs", () => {
 
 			expect(today.statusCode, today.body).toBe(200);
 			expect(future.statusCode).toBe(409);
+		});
+
+		describe("client time zone header", () => {
+			const CLIENT_TIMEZONE = "x-client-timezone";
+
+			it.each(mutationRoutes)("$name accepts the browser's today ahead of a UTC server", async (route) => {
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+
+				const withHeader = await post(route, canonicalDoseId(20), { [CLIENT_TIMEZONE]: "Pacific/Auckland" });
+				const tomorrow = await post(route, canonicalDoseId(21), { [CLIENT_TIMEZONE]: "Pacific/Auckland" });
+
+				expect(withHeader.statusCode, withHeader.body).toBe(200);
+				expect(tomorrow.statusCode).toBe(409);
+				expect(tomorrow.json()).toMatchObject({ code: "FUTURE_DOSE" });
+			});
+
+			it.each(mutationRoutes)(
+				"$name rejects the server's day when the browser is still a day behind",
+				async (route) => {
+					setClock("UTC", "2026-12-20T05:00:00.000Z");
+
+					const serverDay = await post(route, canonicalDoseId(20), { [CLIENT_TIMEZONE]: "Pacific/Honolulu" });
+					const browserDay = await post(route, canonicalDoseId(19), { [CLIENT_TIMEZONE]: "Pacific/Honolulu" });
+
+					expect(serverDay.statusCode).toBe(409);
+					expect(browserDay.statusCode, browserDay.body).toBe(200);
+				}
+			);
+
+			it("falls back to the server day without the header", async () => {
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+
+				const response = await post(mutationRoutes[0], canonicalDoseId(20));
+
+				expect(response.statusCode).toBe(409);
+			});
+
+			it("lets an explicit time zone setting win over the header", async () => {
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+				await insertUserSettings("Pacific/Honolulu");
+
+				const response = await post(mutationRoutes[0], canonicalDoseId(20), { [CLIENT_TIMEZONE]: "Pacific/Auckland" });
+
+				expect(response.statusCode).toBe(409);
+			});
+
+			it.each([
+				["an unknown zone", "Mars/Olympus"],
+				["an offset", "+14:00"],
+				["a list", "Pacific/Auckland,Pacific/Auckland"],
+				["an oversized value", `Pacific/${"A".repeat(200)}`],
+				["markup", "<script>"],
+			])("ignores %s", async (_name, value) => {
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+
+				const response = await post(mutationRoutes[0], canonicalDoseId(20), { [CLIENT_TIMEZONE]: value });
+
+				expect(response.statusCode).toBe(409);
+				expect(response.body).not.toContain(value);
+			});
+
+			it("evaluates the share schedule window on the browser's calendar day", async () => {
+				await testClient.execute("UPDATE share_tokens SET schedule_days = 1");
+				setClock("UTC", "2026-12-19T20:00:00.000Z");
+				await insertDose(canonicalDoseId(20), "taken", "Daniel");
+				const headers = { [CLIENT_TIMEZONE]: "Pacific/Auckland" };
+
+				const insideWindow = await post(mutationRoutes[3], canonicalDoseId(20), headers);
+				const outsideWindow = await post(mutationRoutes[3], canonicalDoseId(19), headers);
+				const listed = await app.inject({ method: "GET", url: `/share/${SHARE_TOKEN}/doses`, headers });
+
+				expect(insideWindow.statusCode, insideWindow.body).toBe(200);
+				expect(outsideWindow.statusCode).toBe(400);
+				expect(listed.json().doses.map((dose: { doseId: string }) => dose.doseId)).toEqual([canonicalDoseId(20)]);
+			});
 		});
 
 		it("keeps judging legacy IDs by the server calendar day", async () => {

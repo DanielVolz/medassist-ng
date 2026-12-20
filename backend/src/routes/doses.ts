@@ -391,6 +391,8 @@ export async function doseRoutes(app: FastifyInstance) {
 		async (request, reply) => {
 			const userId = await getUserId(request, reply);
 
+			// Raw lists intentionally return every row of a dose: clients resolve the effective state, and
+			// collapsing here would drop the cross-time-zone ID and the outside-link protection info.
 			// Get all taken doses for this user (no time limit)
 			const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
 			const doses = await filterScheduledDoseRows(db, userId, allDoses);
@@ -777,6 +779,7 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
 			const today = await loadTodayForRequest(share.userId, request);
+			// Same record-level contract as GET /doses/taken: every row is returned, the client resolves the effective state.
 			const visibleDoses = scheduledDoses.filter((dose) =>
 				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, today)
 			);

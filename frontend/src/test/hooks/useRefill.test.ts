@@ -1160,6 +1160,101 @@ describe("useRefill", () => {
 			expect(parseRequestBody(requestInit)).toMatchObject({ looseTablets: 0, stockAdjustment: 3 - 20 });
 		});
 
+		it("clears the remainder when the user edits the prefill and then returns to zero", async () => {
+			const med = remainderMeds[0].med;
+			const { result } = renderHook(() => useRefill());
+			const coverage = { name: med.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
+			const loadMeds = vi.fn();
+
+			act(() => {
+				result.current.openEditStockModal(med, { all: [coverage] });
+			});
+			act(() => {
+				result.current.setEditStockPartialBlisterPills(1);
+			});
+			act(() => {
+				result.current.setEditStockPartialBlisterPills(0);
+			});
+			expect(result.current.editStockPartialBlisterPills).toBe(0);
+			await act(async () => {
+				await result.current.submitStockCorrection(med.id, med, loadMeds);
+			});
+
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
+			const [url, requestInit] = authFetchMock.mock.calls[0] ?? [];
+			expect(url).toBe(`/api/medications/${med.id}/stock-adjustment`);
+			expect(requestInit?.method).toBe("PATCH");
+			expect(parseRequestBody(requestInit)).toEqual({ stockAdjustment: 0, packCount: 0, looseTablets: 0 });
+			expect(loadMeds).toHaveBeenCalled();
+		});
+
+		it("does not count the automatic refill pack cap as an edit of the correction", async () => {
+			const med = remainderMeds[0].med;
+			const { result } = renderHook(() => useRefill());
+			const coverage = { name: med.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
+
+			act(() => {
+				result.current.openEditStockModal(med, { all: [coverage] });
+			});
+			act(() => {
+				result.current.capRefillPacks(1);
+			});
+			await act(async () => {
+				await result.current.submitStockCorrection(med.id, med, vi.fn());
+			});
+
+			expect(authFetchMock).not.toHaveBeenCalled();
+			expect(window.history.back).toHaveBeenCalled();
+		});
+
+		it("treats each of the three correction fields as an explicit edit", async () => {
+			const med = remainderMeds[0].med;
+			const coverage = { name: med.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
+			const setters = [
+				"setEditStockFullBlisters",
+				"setEditStockPartialBlisterPills",
+				"setEditStockLoosePills",
+			] as const;
+
+			for (const setter of setters) {
+				authFetchMock.mockClear();
+				const { result, unmount } = renderHook(() => useRefill());
+				act(() => {
+					result.current.openEditStockModal(med, { all: [coverage] });
+				});
+				act(() => {
+					result.current[setter](0);
+				});
+				await act(async () => {
+					await result.current.submitStockCorrection(med.id, med, vi.fn());
+				});
+				expect(authFetchMock).toHaveBeenCalledTimes(1);
+				unmount();
+			}
+		});
+
+		it("restores the untouched state when the dialog is reopened after an edit", async () => {
+			const med = remainderMeds[0].med;
+			const { result } = renderHook(() => useRefill());
+			const coverage = { name: med.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
+
+			act(() => {
+				result.current.openEditStockModal(med, { all: [coverage] });
+			});
+			act(() => {
+				result.current.setEditStockPartialBlisterPills(1);
+			});
+			act(() => {
+				result.current.openEditStockModal(med, { all: [coverage] });
+			});
+			expect(result.current.editStockPartialBlisterPills).toBe(0);
+			await act(async () => {
+				await result.current.submitStockCorrection(med.id, med, vi.fn());
+			});
+
+			expect(authFetchMock).not.toHaveBeenCalled();
+		});
+
 		it("resets the stock only when zero is entered explicitly over a non-zero prefill", async () => {
 			const med = remainderMeds[0].med;
 			const coverage = { name: med.name, medsLeft: 1.7, stockFloor: 1, daysLeft: 1 } as Coverage;

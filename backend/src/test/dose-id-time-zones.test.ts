@@ -778,4 +778,62 @@ describe("time zone independent dose IDs", () => {
 			expect(await countAnchorRecords()).toEqual({ doses: 1, events: 1, journals: 1 });
 		});
 	});
+
+	describe("undoing skips next to a reserved as-needed anchor", () => {
+		const anchorForms = [
+			{ name: "legacy", anchorDoseId: (day: number) => legacyDoseId(day) },
+			{ name: "canonical", anchorDoseId: (day: number) => canonicalDoseId(day) },
+		];
+
+		beforeEach(async () => {
+			setClock("Europe/Berlin", "2026-12-19T10:00:00.000Z");
+			await insertUserSettings("Europe/Berlin");
+			await createTestShareToken(testClient, { userId: USER_ID, takenBy: "Daniel", token: SHARE_TOKEN });
+		});
+
+		it.each(anchorForms)(
+			"clearing all skips leaves a skipped sibling of a $name anchor untouched and still clears other doses",
+			async ({ anchorDoseId }) => {
+				await insertAsNeededAnchor(anchorDoseId(19));
+				const siblingDoseId = anchorDoseId(19) === legacyDoseId(19) ? canonicalDoseId(19) : legacyDoseId(19);
+				await insertDose(siblingDoseId, "skipped");
+				await insertDose(canonicalDoseId(18), "skipped");
+				const rowsBefore = await readDoseRows();
+
+				const response = await app.inject({ method: "DELETE", url: "/doses/dismiss" });
+
+				expect(response.statusCode, response.body).toBe(200);
+				expect(response.json()).toEqual({ success: true, clearedCount: 1 });
+				expect(await readDoseRows()).toEqual(rowsBefore.filter((row) => row.doseId !== canonicalDoseId(18)));
+				expect(await countAnchorRecords()).toEqual({ doses: 2, events: 1, journals: 1 });
+			}
+		);
+
+		it.each(anchorForms)(
+			"clearing all skips keeps a skipped sibling that kept its taken metadata next to a $name anchor",
+			async ({ anchorDoseId }) => {
+				await insertAsNeededAnchor(anchorDoseId(19));
+				const siblingDoseId = anchorDoseId(19) === legacyDoseId(19) ? canonicalDoseId(19) : legacyDoseId(19);
+				await insertDose(siblingDoseId, "skippedAfterTaken");
+
+				const response = await app.inject({ method: "DELETE", url: "/doses/dismiss" });
+
+				expect(response.json()).toEqual({ success: true, clearedCount: 0 });
+				expect(await readDoseRows()).toContainEqual({ doseId: siblingDoseId, dismissed: true });
+			}
+		);
+
+		it.each([
+			{ name: "owner", url: (doseId: string) => `/doses/skip/${encodeURIComponent(doseId)}` },
+			{ name: "share", url: (doseId: string) => `/share/${SHARE_TOKEN}/doses/skip/${encodeURIComponent(doseId)}` },
+		])("$name undo of a single skip leaves the skipped sibling of a legacy anchor untouched", async (route) => {
+			await insertAsNeededAnchor(legacyDoseId(19));
+			await insertDose(canonicalDoseId(19), "skipped");
+
+			const response = await app.inject({ method: "DELETE", url: route.url(canonicalDoseId(19)) });
+
+			expect(response.statusCode, response.body).toBe(400);
+			expect(await readDoseRows()).toContainEqual({ doseId: canonicalDoseId(19), dismissed: true });
+		});
+	});
 });

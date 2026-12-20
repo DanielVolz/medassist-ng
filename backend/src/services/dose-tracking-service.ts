@@ -357,14 +357,18 @@ export async function undoDoseSkippedForUser(input: { userId: number; doseId: st
 	return undoSkippedDoseRows(input.userId, await findDoseTrackingRows(input.userId, input.doseId));
 }
 
-/** Undoes every skip of the user's scheduled doses and returns how many doses were affected. */
+/**
+ * Undoes every skip of the user's scheduled doses and returns how many doses were affected. A dose whose ID forms
+ * an as-needed anchor reserves, in any form, is left untouched together with all of its rows, like every other
+ * scheduled mutation on it.
+ */
 export async function clearSkippedDosesForUser(userId: number): Promise<number> {
 	const allRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
-	const scheduledRows = await filterScheduledDoseRows(db, userId, allRows);
+	const anchorDoseIds = await getAsNeededAnchorDoseIds(db, userId);
 
 	// Rows of one dose are those that share a canonical ID; the canonical form comes first.
 	const rowsByDoseId = new Map<string, (typeof doseTracking.$inferSelect)[]>();
-	for (const row of scheduledRows) {
+	for (const row of allRows) {
 		const canonicalDoseId = canonicalizeDoseId(row.doseId);
 		const doseRows = rowsByDoseId.get(canonicalDoseId) ?? [];
 		doseRows.push(row);
@@ -373,6 +377,7 @@ export async function clearSkippedDosesForUser(userId: number): Promise<number> 
 
 	let clearedCount = 0;
 	for (const [canonicalDoseId, doseRows] of rowsByDoseId) {
+		if (getDoseIdLookupForms(canonicalDoseId).some((form) => anchorDoseIds.has(form))) continue;
 		doseRows.sort((a, b) => Number(b.doseId === canonicalDoseId) - Number(a.doseId === canonicalDoseId));
 		if (await undoSkippedDoseRows(userId, doseRows)) clearedCount++;
 	}

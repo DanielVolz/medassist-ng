@@ -14,9 +14,12 @@ import {
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
 
-// A gateway status from the /api proxy says nothing about whether the backend committed the refill before
-// the response was lost or timed out.
-const UNKNOWN_OUTCOME_STATUSES = new Set([502, 503, 504]);
+// These statuses do not establish that the refill was rolled back. The backend commits the refill
+// transaction before it builds and serializes the response, so a 500 can leave the refill stored, and a
+// gateway status from the /api proxy says nothing about whether the backend committed it before the
+// response was lost or timed out. The refill route rejects validation (400), missing medication (404) and
+// conflict (409) cases before it writes anything, so those stay definite failures.
+const UNKNOWN_OUTCOME_STATUSES = new Set([500, 502, 503, 504]);
 
 type ReloadMedications = (options?: { silent?: boolean }) => void;
 

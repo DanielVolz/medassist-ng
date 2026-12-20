@@ -314,6 +314,10 @@ describe("useRefill", () => {
 		const mockFetch = () => global.fetch as ReturnType<typeof vi.fn>;
 		it.each<[string, () => void]>([
 			["a network failure", () => mockFetch().mockRejectedValueOnce(new Error("offline"))],
+			[
+				"a 500 response (the refill may be committed before the response fails)",
+				() => mockFetch().mockResolvedValueOnce({ ok: false, status: 500 }),
+			],
 			["a 502 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 502 })],
 			["a 503 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 503 })],
 			["a 504 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 504 })],
@@ -374,8 +378,9 @@ describe("useRefill", () => {
 		});
 
 		it.each([
+			["400", 400, "refill.errors.failed"],
+			["404", 404, "refill.errors.failed"],
 			["409", 409, "refill.errors.conflict"],
-			["500", 500, "refill.errors.failed"],
 		])("keeps the plain error and does not reload for an HTTP %s rejection", async (_name, status, message) => {
 			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status });
 			const loadMeds = vi.fn();
@@ -497,8 +502,8 @@ describe("useRefill", () => {
 		}
 
 		it.each([
+			["a 400 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 400 })],
 			["a 409 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 409 })],
-			["a 500 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 500 })],
 		])("ignores %s that arrives after the dialog was reopened", async (_name, settle) => {
 			const { result, request, loadMeds, pending } = submitThenReopen();
 
@@ -516,6 +521,7 @@ describe("useRefill", () => {
 
 		it.each([
 			["a network failure", (request: ReturnType<typeof deferFetch>) => request.reject(new Error("offline"))],
+			["a 500 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 500 })],
 			["a 503 response", (request: ReturnType<typeof deferFetch>) => request.resolve({ ok: false, status: 503 })],
 		])("still reloads the medications silently when an obsolete session gets %s", async (_name, settle) => {
 			const { result, request, loadMeds, pending } = submitThenReopen();

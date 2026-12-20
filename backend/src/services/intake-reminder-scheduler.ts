@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { canonicalizeDoseId, getDoseDayKeyMs } from "@medassist/shared";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
 import { doseTracking, medications, users } from "../db/schema.js";
@@ -180,33 +180,16 @@ async function autoMarkDueIntakesAsTaken(
 	}
 
 	const now = new Date();
-	const nowInTimezone = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-	const todayStart = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-	todayStart.setHours(0, 0, 0, 0);
-	const todayEnd = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-	todayEnd.setHours(23, 59, 59, 999);
 
-	const existingToday = await db
-		.select({ id: doseTracking.id, doseId: doseTracking.doseId })
-		.from(doseTracking)
-		.where(
-			and(
-				eq(doseTracking.userId, settings.userId),
-				gte(doseTracking.takenAt, todayStart),
-				lte(doseTracking.takenAt, todayEnd)
-			)
-		);
-	const scheduledToday = await filterScheduledDoseRows(db, settings.userId, existingToday);
-	const existingDoseIds = new Set(scheduledToday.map((d) => canonicalizeDoseId(d.doseId)));
+	// A dose is handled when any row exists for it, taken or skipped, under either stored ID form. Its identity
+	// decides this; when it was marked does not.
+	const trackedDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
+	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
+	const handledDoseIds = new Set(trackedDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
 	// Anchors are compared with the canonical dose ID, also when one occupies the legacy form of a scheduled ID.
 	const reservedAnchorDoseIds = new Set(
 		[...(await getAsNeededAnchorDoseIds(db, settings.userId))].map(canonicalizeDoseId)
 	);
-	const trackedDoseRows = await db
-		.select()
-		.from(doseTracking)
-		.where(and(eq(doseTracking.userId, settings.userId), eq(doseTracking.dismissed, false)));
-	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
 	const asNeededEffects = await getActiveAsNeededStockEffectsMilli(
 		db,
 		settings.userId,
@@ -250,8 +233,7 @@ async function autoMarkDueIntakesAsTaken(
 		);
 
 		for (const intake of todaysIntakes) {
-			const intakeTimeInTimezone = new Date(intake.intakeTime.toLocaleString("en-US", { timeZone: tz }));
-			if (intakeTimeInTimezone.getTime() > nowInTimezone.getTime()) {
+			if (intake.intakeTime.getTime() > now.getTime()) {
 				continue;
 			}
 			if (intake.medicationId === undefined || intake.blisterIndex === undefined) {
@@ -264,7 +246,7 @@ async function autoMarkDueIntakesAsTaken(
 				blisterIndex: intake.blisterIndex,
 			});
 
-			if (existingDoseIds.has(doseId)) {
+			if (handledDoseIds.has(doseId)) {
 				continue;
 			}
 			if (reservedAnchorDoseIds.has(doseId)) {
@@ -282,14 +264,26 @@ async function autoMarkDueIntakesAsTaken(
 				break;
 			}
 
-			await db.insert(doseTracking).values({
-				userId: settings.userId,
-				doseId,
-				takenAt: intake.intakeTime,
-				markedBy: null,
-				takenSource: "automatic",
-				dismissed: false,
-			});
+			// A row for this dose may have appeared since the rows were read; the unique index decides.
+			const insertedRows = await db
+				.insert(doseTracking)
+				.values({
+					userId: settings.userId,
+					doseId,
+					takenAt: intake.intakeTime,
+					markedBy: null,
+					takenSource: "automatic",
+					dismissed: false,
+				})
+				.onConflictDoNothing({ target: [doseTracking.userId, doseTracking.doseId] })
+				.returning({ id: doseTracking.id });
+			handledDoseIds.add(doseId);
+			if (insertedRows.length === 0) {
+				logger.info(
+					`[IntakeReminder] Auto-mark skipped because the dose was recorded concurrently: userId=${settings.userId}, medicationId=${intake.medicationId}, intakeIndex=${intake.blisterIndex}, doseId=${doseId}`
+				);
+				continue;
+			}
 
 			logger.info(
 				`[IntakeReminder] Auto-marked intake for userId=${settings.userId}: ${formatIntakeLog({
@@ -304,7 +298,6 @@ async function autoMarkDueIntakesAsTaken(
 				})}`
 			);
 
-			existingDoseIds.add(doseId);
 			trackedDoses.push({
 				id: 0,
 				userId: settings.userId,
@@ -570,10 +563,8 @@ export async function checkAndSendIntakeRemindersForUser(
 
 	const now = new Date();
 	const state = loadIntakeReminderState(logger);
-	const trackedDoseRows = await db
-		.select()
-		.from(doseTracking)
-		.where(and(eq(doseTracking.userId, settings.userId), eq(doseTracking.dismissed, false)));
+	// Taken and skipped rows both stay in; stock ignores skipped doses and the taken-dose filter needs them.
+	const trackedDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
 	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
 	const asNeededEffects = await getActiveAsNeededStockEffectsMilli(
 		db,
@@ -610,12 +601,6 @@ export async function checkAndSendIntakeRemindersForUser(
 	}
 	const allUpcoming: (UpcomingIntake & { medicationId: number; blisterIndex: number })[] = [];
 	let scheduledIntakesTodayCount = 0;
-	// Get start and end of today in user's timezone (for filtering today's doses only)
-	const todayStart = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-	todayStart.setHours(0, 0, 0, 0);
-
-	const todayEnd = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-	todayEnd.setHours(23, 59, 59, 999);
 
 	// Find intakes: upcoming ones in reminder window + past ones for repeat reminders
 	for (const { med, intakes, intakesWithReminders, medicationTakenBy } of reminderEntriesEligible) {
@@ -774,25 +759,13 @@ export async function checkAndSendIntakeRemindersForUser(
 			.join(" | ")}`
 	);
 
-	// If skipRemindersForTakenDoses is enabled, filter out doses that were already taken today
+	// If skipRemindersForTakenDoses is enabled, filter out doses that were already taken or skipped. The dose ID
+	// decides, not when the dose was marked.
 	if (settings.skipRemindersForTakenDoses) {
 		const beforeFilterCount = remindersToSend.length;
-		// Query doses marked as taken today (takenAt is timestamp, stored as seconds since epoch)
-		const takenTodayRows = await db
-			.select()
-			.from(doseTracking)
-			.where(
-				and(
-					eq(doseTracking.userId, settings.userId),
-					gte(doseTracking.takenAt, todayStart),
-					lte(doseTracking.takenAt, todayEnd)
-				)
-			);
-		const takenToday = await filterScheduledDoseRows(db, settings.userId, takenTodayRows);
+		const handledDoseIds = new Set(trackedDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
 
-		const takenDoseIds = new Set(takenToday.map((d) => canonicalizeDoseId(d.doseId)));
-
-		// Filter out reminders for doses that were already taken
+		// Filter out reminders for doses that were already handled
 		remindersToSend = remindersToSend.filter((intake) => {
 			if (intake.medicationId === undefined || intake.blisterIndex === undefined) return true;
 			// Stored IDs were canonicalized above, so build the same canonical ID the clients use.
@@ -801,19 +774,19 @@ export async function checkAndSendIntakeRemindersForUser(
 				medicationId: intake.medicationId,
 				blisterIndex: intake.blisterIndex,
 			});
-			return !takenDoseIds.has(doseId);
+			return !handledDoseIds.has(doseId);
 		});
 
 		const filteredOutCount = beforeFilterCount - remindersToSend.length;
 		if (filteredOutCount > 0) {
 			logger.info(
-				`[IntakeReminder] Removed reminders for already taken doses for user=${username} (userId=${settings.userId}): removed=${filteredOutCount}, remaining=${remindersToSend.length}`
+				`[IntakeReminder] Removed reminders for already taken or skipped doses for user=${username} (userId=${settings.userId}): removed=${filteredOutCount}, remaining=${remindersToSend.length}`
 			);
 		}
 
 		if (remindersToSend.length === 0) {
 			logger.info(
-				`[IntakeReminder] All candidate reminders already taken for user=${username} (userId=${settings.userId}); nothing to send`
+				`[IntakeReminder] All candidate reminders already taken or skipped for user=${username} (userId=${settings.userId}); nothing to send`
 			);
 			return;
 		}

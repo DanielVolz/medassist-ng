@@ -78,7 +78,6 @@ function mockReminderQueries(medicationRows: Array<Record<string, unknown>>) {
 	vi.mocked(db.select)
 		.mockImplementationOnce(() => mockSelectWhere([{ username: "test-user" }]))
 		.mockImplementationOnce(() => mockSelectWhere(medicationRows))
-		.mockImplementationOnce(() => mockSelectWhere([]))
 		.mockImplementationOnce(() => mockSelectWhere([]));
 }
 
@@ -88,9 +87,14 @@ function captureInsertedRows() {
 	vi.mocked(db.insert).mockImplementation(
 		() =>
 			({
-				values: async (row: Record<string, unknown>) => {
-					insertedRows.push(row);
-				},
+				values: (row: Record<string, unknown>) => ({
+					onConflictDoNothing: () => ({
+						returning: async () => {
+							insertedRows.push(row);
+							return [{ id: insertedRows.length }];
+						},
+					}),
+				}),
 			}) as never
 	);
 

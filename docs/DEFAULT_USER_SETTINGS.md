@@ -35,7 +35,7 @@ Scope and behavior:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DEFAULT_REPEAT_DAILY_REMINDERS` | `false` | Repeat stock reminders daily. |
-| `DEFAULT_SKIP_REMINDERS_FOR_TAKEN_DOSES` | `false` | Skip reminders for doses already marked as taken. |
+| `DEFAULT_SKIP_REMINDERS_FOR_TAKEN_DOSES` | `false` | Skip intake reminders, including repeat reminders, for doses already marked as taken or skipped. The dose itself decides, not when it was marked. |
 | `DEFAULT_REPEAT_REMINDERS_ENABLED` | `false` | Enable repeat reminders (nagging) for missed doses. |
 | `DEFAULT_REMINDER_REPEAT_INTERVAL_MINUTES` | `30` | Repeat interval for nagging reminders. |
 | `DEFAULT_MAX_NAGGING_REMINDERS` | `5` | Maximum number of repeat reminders per dose. |

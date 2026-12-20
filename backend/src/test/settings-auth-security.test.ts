@@ -121,6 +121,29 @@ describe("Settings and API key security contracts", () => {
 		expect(response.json()).toMatchObject({ code: "AUTH_REQUIRED" });
 	});
 
+	it("reports the same server timezone the day guards use when TZ is unset", async () => {
+		const userId = await createTestUser(testClient, { username: "settings-server-timezone-user" });
+		const originalTimezone = process.env.TZ;
+		delete process.env.TZ;
+		const resolvedOptions = vi
+			.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+			.mockReturnValue({ timeZone: "Asia/Tokyo" } as Intl.ResolvedDateTimeFormatOptions);
+		try {
+			const response = await app.inject({
+				method: "GET",
+				url: "/settings",
+				headers: { cookie: await buildTestSessionCookie(app, userId, "settings-server-timezone-user") },
+			});
+
+			expect(response.statusCode).toBe(200);
+			expect(response.json().serverTimezone).toBe("Asia/Tokyo");
+		} finally {
+			resolvedOptions.mockRestore();
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
 	it("returns settings defaults for an authenticated session cookie", async () => {
 		const userId = await createTestUser(testClient, { username: "settings-session-user" });
 		const response = await app.inject({

@@ -239,6 +239,61 @@ describe("share link hardening", () => {
 		expect(body.medications[0].currentStock).toBe(15);
 	});
 
+	describe("currentStockExact", () => {
+		async function insertFractionalLiquidMedication(options: { start: string; takenBy?: string }) {
+			const takenBy = options.takenBy ?? "Daniel";
+			const result = await testClient.execute({
+				sql: `INSERT INTO medications (
+					user_id, name, taken_by_json, medication_form, package_type,
+					pack_count, blisters_per_pack, pills_per_blister, loose_tablets, stock_adjustment, schedule_stock_rebase_milli,
+					usage_json, every_json, start_json, intakes_json, intake_reminders_enabled
+				) VALUES (1, 'Liquid Med', ?, 'tablet', 'liquid_container', 1, 1, 10, 10, 0, 250, '[0.3]', '[1]', ?, ?, 0)
+				RETURNING id`,
+				args: [
+					JSON.stringify([takenBy]),
+					JSON.stringify([options.start]),
+					JSON.stringify([{ usage: 0.3, every: 1, start: options.start, takenBy, intakeRemindersEnabled: false }]),
+				],
+			});
+			return Number(result.rows[0].id);
+		}
+
+		it("returns the unfloored stock with a fractional dose, rebase and as-needed effect in manual mode", async () => {
+			await testClient.execute("INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (1, 'manual')");
+			const medicationId = await insertFractionalLiquidMedication({ start: buildLocalDoseStart() });
+			await insertDoseTracking({ doseId: buildDoseId(medicationId) });
+			await insertActiveEffect(medicationId, 1500);
+			await insertShareToken({ token: "abcdef0123456789" });
+
+			const response = await app.inject({ method: "GET", url: "/share/abcdef0123456789" });
+
+			expect(response.statusCode, response.body).toBe(200);
+			// 10 ml + 0.25 rebase - 0.3 taken - 1.5 as-needed effect
+			expect(response.json().medications[0]).toMatchObject({ currentStock: 8, currentStockExact: 8.45 });
+		});
+
+		it("returns the unfloored stock with a rebase and as-needed effect in automatic mode", async () => {
+			const medicationId = await insertFractionalLiquidMedication({ start: "2099-01-01T08:00:00.000" });
+			await insertActiveEffect(medicationId, 1500);
+			await insertShareToken({ token: "abcdef0123456789" });
+
+			const response = await app.inject({ method: "GET", url: "/share/abcdef0123456789" });
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(response.json().medications[0]).toMatchObject({ currentStock: 8, currentStockExact: 8.75 });
+		});
+
+		it("exposes the stock only of the medications visible in the share", async () => {
+			await insertFractionalLiquidMedication({ start: "2099-01-01T08:00:00.000", takenBy: "Bob" });
+			await insertShareToken({ token: "abcdef0123456789", takenBy: "Daniel" });
+
+			const response = await app.inject({ method: "GET", url: "/share/abcdef0123456789" });
+
+			expect(response.statusCode, response.body).toBe(200);
+			expect(response.json().medications).toEqual([]);
+		});
+	});
+
 	it("creates new expiring share tokens with 64 hex characters", async () => {
 		await insertMedication();
 

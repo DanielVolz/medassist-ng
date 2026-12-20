@@ -1,3 +1,8 @@
+/*
+ * Layer ladder (src/test/ui/layer-order-contract.test.ts protects it):
+ * mobile nav 130 < header 140 < dialogs and lightbox 2400 < feedback 2500 < tooltips and floating menus 2600.
+ * Feedback must stay above dialogs so errors raised inside them remain visible and clickable.
+ */
 .stack {
 	--feedback-bottom: 1rem;
 
@@ -8,7 +13,7 @@
 	flex-direction: column;
 	gap: 0.75rem;
 	width: min(24rem, calc(100vw - 2rem));
-	z-index: 2100;
+	z-index: 2500;
 	pointer-events: none;
 }
 
@@ -74,5 +79,11 @@
 		right: 0.75rem;
 		left: 0.75rem;
 		width: auto;
+	}
+
+	/* Keep the dialog footer actions (Save, Close) reachable while a notice is shown. */
+	:global(html.modal-open) .stack {
+		top: 0.75rem;
+		bottom: auto;
 	}
 }

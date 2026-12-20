@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import {
 	canonicalizeDoseDayKey,
+	canonicalizeDoseId,
 	doseDayKeyToLocalDayStartMs,
 	getAsNeededQuantityProfile,
 	normalizeAppLanguage,
@@ -19,7 +20,7 @@ import {
 	userSettings,
 } from "../db/schema.js";
 import { type ImportData, importDataSchema } from "../routes/export-import-schemas.js";
-import { buildDoseId } from "../utils/dose-id.js";
+import { buildDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import {
 	ALLOWED_IMAGE_MIME_TYPES,
 	MAX_IMAGE_UPLOAD_BYTES,
@@ -565,43 +566,44 @@ export async function importValidatedData(
 				}
 			}
 
-			// An export can hold a legacy and a canonical row for one dose. Keep one row per canonical ID, preferring
-			// taken over skipped, because the unique (user, dose ID) index would otherwise abort the whole import.
-			// The journal entry is chosen independently: the retained row's own entry wins, otherwise an entry of a
-			// dropped row is kept as it is (entries are never merged).
-			const doseRecords = new Map<
-				string,
-				{ dose: ImportedDose; journalDose: ImportedDose; newMedId: number; dayKeyMs: number }
-			>();
+			// An export can hold a legacy and a canonical row for one dose. Keep one row per canonical ID, chosen by the
+			// same rule stock, reports and journals apply to stored rows (`pickEffectiveDoseRow`), because the unique
+			// (user, dose ID) index would otherwise abort the whole import. The journal entry is chosen independently:
+			// the retained row's own entry wins, otherwise an entry of a dropped row is kept as it is (entries are never
+			// merged).
+			type ImportedDoseRow = { doseId: string; dismissed: boolean; dose: ImportedDose };
+			const doseGroups = new Map<string, { rows: ImportedDoseRow[]; newMedId: number; dayKeyMs: number }>();
 			for (const dose of importData.doseHistory) {
 				const newMedId = exportIdToNewId.get(dose.medicationRef);
 				if (!newMedId) continue;
 
-				// Exports carry the stored day key as an instant; legacy exports carry local midnight.
-				const dayKeyMs = canonicalizeDoseDayKey(new Date(dose.scheduledTime).getTime());
-				const doseId = buildDoseId(newMedId, dose.scheduleIndex, dayKeyMs, dose.takenByPerson);
-				const keptRecord = doseRecords.get(doseId);
-				if (!keptRecord) {
-					doseRecords.set(doseId, { dose, journalDose: dose, newMedId, dayKeyMs });
-					continue;
-				}
-				const incomingWins = keptRecord.dose.dismissed && !dose.dismissed;
-				const winner = incomingWins ? dose : keptRecord.dose;
-				const loser = incomingWins ? keptRecord.dose : dose;
-				const journalDose = [winner, keptRecord.journalDose, loser].find(hasImportedDoseJournal) ?? winner;
-				doseRecords.set(doseId, { dose: winner, journalDose, newMedId, dayKeyMs });
+				// Exports carry the stored day key as an instant; legacy exports carry local midnight. The row keeps its
+				// stored ID form so the shared rule can tell a legacy row from a canonical one.
+				const storedDayKeyMs = new Date(dose.scheduledTime).getTime();
+				const storedDoseId = buildDoseId(newMedId, dose.scheduleIndex, storedDayKeyMs, dose.takenByPerson);
+				const canonicalDoseId = canonicalizeDoseId(storedDoseId);
+				const group = doseGroups.get(canonicalDoseId) ?? {
+					rows: [],
+					newMedId,
+					dayKeyMs: canonicalizeDoseDayKey(storedDayKeyMs),
+				};
+				group.rows.push({ doseId: storedDoseId, dismissed: dose.dismissed ?? false, dose });
+				doseGroups.set(canonicalDoseId, group);
 			}
 
-			for (const [doseId, { dose, journalDose, newMedId, dayKeyMs }] of doseRecords) {
+			for (const [doseId, { rows, newMedId, dayKeyMs }] of doseGroups) {
+				const winner = pickEffectiveDoseRow(rows)?.dose;
+				if (!winner) throw new Error("Grouped dose rows are missing");
+				const journalDose = [winner, ...rows.map((row) => row.dose)].find(hasImportedDoseJournal) ?? winner;
 				const [insertedDose] = await tx
 					.insert(doseTracking)
 					.values({
 						userId,
 						doseId,
-						takenAt: new Date(dose.takenAt),
-						markedBy: dose.markedBy || null,
-						takenSource: dose.takenSource ?? "manual",
-						dismissed: dose.dismissed ?? false,
+						takenAt: new Date(winner.takenAt),
+						markedBy: winner.markedBy || null,
+						takenSource: winner.takenSource ?? "manual",
+						dismissed: winner.dismissed ?? false,
 					})
 					.returning({ id: doseTracking.id });
 				imported.doseHistory += 1;

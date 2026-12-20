@@ -3,6 +3,7 @@ import type { doseTracking, medications } from "../db/schema.js";
 import {
 	computeMedicationCurrentStock,
 	computeMedicationCurrentStockRaw,
+	computeMedicationStocks,
 	floorToStockMilli,
 	groupDosesByMedication,
 } from "../services/current-stock.js";
@@ -381,5 +382,38 @@ describe("one dose stored under the legacy and the canonical ID", () => {
 		expect(stockAfterCorrection(beforeCorrection, afterCorrection, false)).toBe(10);
 		expect(stockAfterCorrection(afterCorrection, beforeCorrection, true)).toBe(9);
 		expect(stockAfterCorrection(afterCorrection, beforeCorrection, false)).toBe(9);
+	});
+});
+
+describe("computeMedicationStocks", () => {
+	it("returns floored and exact stock per medication from only that medication's doses and as-needed effect", () => {
+		const first = medication({ id: 7, looseTablets: 5, scheduleStockRebaseMilli: 250 });
+		const second = medication({ id: 8, looseTablets: 20 });
+		const doses = [
+			dose({ id: 1, doseId: buildDoseId(7, 0, new Date("2026-03-10T00:00:00.000Z").getTime()) }),
+			dose({ id: 2, doseId: buildDoseId(8, 0, new Date("2026-03-10T00:00:00.000Z").getTime()) }),
+			dose({ id: 3, doseId: buildDoseId(8, 0, new Date("2026-03-11T00:00:00.000Z").getTime()) }),
+		];
+
+		const stocks = computeMedicationStocks({
+			medications: [first, second],
+			doses,
+			stockCalculationMode: "manual",
+			asNeededStockEffectsMilli: new Map([[7, 1500]]),
+		});
+
+		// 10 sealed + 5 loose + 0.25 rebase - 1 taken - 1.5 as-needed; 10 sealed + 20 loose - 2 taken
+		expect(stocks).toEqual([
+			{ medicationId: 7, currentStock: 12, currentStockExact: 12.75 },
+			{ medicationId: 8, currentStock: 28, currentStockExact: 28 },
+		]);
+		expect(stocks[0].currentStockExact).toBe(
+			computeMedicationCurrentStockRaw({
+				medication: first,
+				doses: [doses[0]],
+				stockCalculationMode: "manual",
+				asNeededStockEffectMilli: 1500,
+			})
+		);
 	});
 });

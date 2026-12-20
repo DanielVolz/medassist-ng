@@ -34,11 +34,20 @@ export function findMedCoverage(coverage: Coverage[], med: Medication): Coverage
 }
 
 /**
+ * Whole units of a stock total. Rounds to micro-units exactly like the backend's computeMedicationCurrentStockRaw
+ * before flooring, so float noise (8.999999999999998 -> 9) and half-micro values (8.9999995 -> 9) floor the same on
+ * both sides.
+ */
+function floorStockUnits(total: number): number {
+	return Math.floor(Math.round(total * 1_000_000) / 1_000_000);
+}
+
+/**
  * Whole-unit stock used for the stock correction prefill and its summary baseline.
  * Floors like the backend so saving the prefilled values unchanged never raises the stock.
  */
 export function getCoverageStockFloor(entry: Coverage | undefined, dbTotal: number): number {
-	return Math.max(0, entry?.stockFloor ?? Math.floor(dbTotal));
+	return Math.max(0, entry?.stockFloor ?? floorStockUnits(dbTotal));
 }
 
 /**
@@ -264,9 +273,7 @@ export function calculateCoverage(
 			medicationId: m.id,
 			name: displayName,
 			medsLeft: Number(medsLeft.toFixed(1)),
-			// Round to micro-units exactly like the backend's computeMedicationCurrentStockRaw before flooring, so
-			// float noise (8.999999999999998 -> 9) and half-micro values (8.9999995 -> 9) floor the same on both sides.
-			stockFloor: Math.floor(Math.round(medsLeft * 1_000_000) / 1_000_000),
+			stockFloor: floorStockUnits(medsLeft),
 			daysLeft,
 			depletionDate,
 			depletionTime: depletionMs,

@@ -2638,6 +2638,14 @@ describe("getCoverageStockFloor", () => {
 		expect(getCoverageStockFloor(undefined, 12.9)).toBe(12);
 	});
 
+	it("rounds float noise in the database total like the backend", () => {
+		const noisyTotal = 1 + 400 / 1000 - 0.4;
+
+		expect(noisyTotal).toBeLessThan(1);
+		expect(getCoverageStockFloor(undefined, noisyTotal)).toBe(1);
+		expect(getCoverageStockFloor(entry(undefined), noisyTotal)).toBe(1);
+	});
+
 	it("falls back to the database total when the entry has no stock floor", () => {
 		expect(getCoverageStockFloor(entry(undefined), 7)).toBe(7);
 	});

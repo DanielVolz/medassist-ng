@@ -403,6 +403,111 @@ describe("useRefill", () => {
 		});
 	});
 
+	describe("refill idempotency key", () => {
+		const mockFetch = () => global.fetch as ReturnType<typeof vi.fn>;
+		const refillKeys = () =>
+			authFetchMock.mock.calls
+				.filter(([url]) => String(url).endsWith("/refill"))
+				.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+
+		beforeEach(() => {
+			let sequence = 0;
+			vi.spyOn(crypto, "randomUUID").mockImplementation(
+				() => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`
+			);
+		});
+
+		it("sends one generated key with the refill request", async () => {
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001"]);
+		});
+
+		it("reuses the key when the same attempt is retried after an unknown outcome", async () => {
+			mockFetch().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ ok: false, status: 504 });
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				await act(async () => {
+					await result.current.submitRefill(1, reloadDone());
+				});
+			}
+
+			expect(refillKeys()).toEqual(Array(3).fill("00000000-0000-4000-8000-000000000001"));
+			expect(result.current.refillError).toBeNull();
+		});
+
+		it("starts a new attempt with a new key after a successful refill", async () => {
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
+		});
+
+		it.each([
+			["the packs change", (api: ReturnType<typeof useRefill>) => api.setRefillPacks(2)],
+			["the loose amount changes", (api: ReturnType<typeof useRefill>) => api.setRefillLoose(3)],
+		])("uses a new key when %s after an unknown outcome", async (_name, edit) => {
+			mockFetch().mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			act(() => edit(result.current));
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
+		});
+
+		it("uses a new key when the prescription option or the medication changes", async () => {
+			mockFetch().mockRejectedValue(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone(), false);
+				await result.current.submitRefill(1, reloadDone(), true);
+				await result.current.submitRefill(2, reloadDone(), true);
+			});
+
+			expect(new Set(refillKeys()).size).toBe(3);
+		});
+
+		it("uses a new key when the dialog is closed and opened again after an unknown outcome", async () => {
+			mockFetch().mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			act(() => result.current.closeRefillModal());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
+		});
+	});
+
 	describe("refill error lifecycle", () => {
 		async function openWithFailedRefill() {
 			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status: 400 });

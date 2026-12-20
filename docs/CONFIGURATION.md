@@ -155,6 +155,19 @@ The backend is the single source of truth for current stock. `GET /api/doses/tak
 
 JSON exports use format version `1.9` and store as-needed events, active/reversed state, replacement links, exact stock effects, and linked journals separately from scheduled dose history. Import preview validates and counts these events before the existing all-or-nothing replacement. Backups from versions `1.0` through `1.8` remain importable and are treated as containing no as-needed events; restoring one therefore replaces any current as-needed history along with the other current account data.
 
+## Refill Retries (Idempotency-Key)
+
+`POST /api/medications/:id/refill` accepts an optional `Idempotency-Key` header so a refill can be retried safely when the outcome is unknown (network error, timeout, gateway error, double click).
+
+- The key is 16-128 characters from `A-Z`, `a-z`, `0-9`, `_` and `-` (a UUID fits). Any other value, including several comma-joined values, is rejected with `400` and code `INVALID_IDEMPOTENCY_KEY`.
+- The first request with a key applies the refill as usual. A repeat with the same key, the same medication and the same body returns the first request's `200` response (same refill id and stock figures) with an `Idempotent-Replay: true` header and does not change stock, prescription refills, or refill history. The replay is resolved before the current medication is validated, so it still succeeds after the first request used the last prescription refill.
+- A repeat with the same key but a different body or medication returns `409` with code `IDEMPOTENCY_KEY_REUSED` and changes nothing.
+- A request that is rejected (`400`, `404`, `409`) stores nothing, so the key stays free for a corrected request.
+- Keys are scoped to the user and the medication. Only a SHA-256 hash of the key is stored, never the key itself. Stored replay data is not part of JSON exports or imports.
+- Without the header the endpoint behaves as before: every request is a new refill.
+
+The web app sends one key per refill attempt in the open refill dialog. Submitting the same amounts again in that dialog after an unknown outcome reuses the key; changing the amounts, reopening the dialog, or a successful refill starts a new attempt. The unknown-outcome message still asks the user to check stock and history first, which stays correct when the amounts are changed or the dialog is reopened.
+
 ## Docker Image Pinning
 
 The default `docker-compose.yml` uses readable versioned image tags. Each GitHub release also attaches `docker-compose.pinned.yml` with the same release tags plus immutable image digests for deployments that need stricter reproducibility.

@@ -19,7 +19,7 @@ type DoseMigration = {
 	dose: typeof doseTracking.$inferSelect;
 	newDoseId: string;
 	/** Other rows of the same dose that move to the same target; removed only once the move is confirmed safe. */
-	duplicateRowIds: number[];
+	duplicateRows: Array<typeof doseTracking.$inferSelect>;
 };
 
 /**
@@ -28,8 +28,8 @@ type DoseMigration = {
  * beats a skipped one, then the canonical-ID row beats a legacy sibling, then the oldest row. The other rows of
  * the target are listed on the winner so the caller can decide the whole group at once.
  */
-function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRowIds">>): DoseMigration[] {
-	const migrationsByTarget = new Map<string, Array<Omit<DoseMigration, "duplicateRowIds">>>();
+function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRows">>): DoseMigration[] {
+	const migrationsByTarget = new Map<string, Array<Omit<DoseMigration, "duplicateRows">>>();
 	for (const migration of migrations) {
 		const targetMigrations = migrationsByTarget.get(migration.newDoseId) ?? [];
 		targetMigrations.push(migration);
@@ -44,9 +44,9 @@ function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRow
 		return [
 			{
 				...winner,
-				duplicateRowIds: targetMigrations
+				duplicateRows: targetMigrations
 					.filter((migration) => migration.dose.id !== winner.dose.id)
-					.map((migration) => migration.dose.id),
+					.map((migration) => migration.dose),
 			},
 		];
 	});
@@ -152,7 +152,7 @@ export async function migrateDoseIdsForScheduleChange(input: {
 			// A row may only move once the row sitting at its target has moved on (shifted schedules
 			// produce chains), otherwise the unique (user, dose ID) index rejects the rename.
 			const pendingByDoseId = new Map(toApply.map((migration) => [migration.dose.doseId, migration]));
-			const applyMigration = async ({ dose, newDoseId, duplicateRowIds }: DoseMigration): Promise<void> => {
+			const applyMigration = async ({ dose, newDoseId, duplicateRows }: DoseMigration): Promise<void> => {
 				pendingByDoseId.delete(dose.doseId);
 				for (const targetForm of getDoseIdLookupForms(newDoseId)) {
 					const blockingMigration = pendingByDoseId.get(targetForm);
@@ -167,7 +167,7 @@ export async function migrateDoseIdsForScheduleChange(input: {
 				const blockedByUnmovedRow = collidingRows.some((row) => unmovedRowIds.has(row.id));
 				if (blockedByUnmovedRow || (await hasAsNeededAnchorForDoses(userId, [newDoseId], database))) {
 					unmovedRowIds.add(dose.id);
-					for (const duplicateRowId of duplicateRowIds) unmovedRowIds.add(duplicateRowId);
+					for (const duplicateRow of duplicateRows) unmovedRowIds.add(duplicateRow.id);
 					log.warn(
 						{ userId, medicationId, intakeIndex: idx, doseTrackingId: dose.id },
 						"[Medications] Skipped dose ID migration: target day is reserved by an as-needed intake or an unmoved dose; both rows kept"
@@ -175,25 +175,25 @@ export async function migrateDoseIdsForScheduleChange(input: {
 					return;
 				}
 
-				await removeDuplicateDoseRows({ userId, keepRowId: dose.id, removeRowIds: duplicateRowIds }, database);
-
 				// Rows may already exist for the target dose (for example a legacy and a canonical row for the same
-				// day); the unique (user, dose ID) index allows one per ID and stock counts a dose once. Reconcile
-				// all of them around one winner: the migrating row beats only skipped rows, otherwise the
-				// effective target row stays and a taken row wins.
+				// day); the unique (user, dose ID) index allows one per ID and stock counts a dose once. Decide the
+				// winner among all participants first and remove every other row in one call, so the winner keeps its
+				// journal note or takes over the newest one of the removed rows. The migrating row beats only a
+				// target that is merely skipped; otherwise the effective target row stays.
 				const effectiveTargetRow = pickEffectiveDoseRow(collidingRows);
-				if (effectiveTargetRow) {
-					const winnerRow = !dose.dismissed && effectiveTargetRow.dismissed ? dose : effectiveTargetRow;
-					await removeDuplicateDoseRows(
-						{
-							userId,
-							keepRowId: winnerRow.id,
-							removeRowIds: [dose, ...collidingRows].filter((row) => row.id !== winnerRow.id).map((row) => row.id),
-						},
-						database
-					);
-					if (winnerRow !== dose) return;
-				}
+				const winnerRow =
+					effectiveTargetRow && (dose.dismissed || !effectiveTargetRow.dismissed) ? effectiveTargetRow : dose;
+				await removeDuplicateDoseRows(
+					{
+						userId,
+						keepRowId: winnerRow.id,
+						removeRowIds: [dose, ...duplicateRows, ...collidingRows]
+							.filter((row) => row.id !== winnerRow.id)
+							.map((row) => row.id),
+					},
+					database
+				);
+				if (winnerRow !== dose) return;
 				await database.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
 			};
 			for (const migration of toApply) {
@@ -202,13 +202,15 @@ export async function migrateDoseIdsForScheduleChange(input: {
 		}
 	}
 
-	// Also clean up dose tracking entries before the earliest new start date
-	const earliestStartDate = newIntakes.reduce((min, b) => {
-		const d = parseLocalDateTime(b.start);
-		// Use local midnight to compare with the day each dose ID refers to
-		const dateOnly = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-		return dateOnly < min ? dateOnly : min;
-	}, Infinity);
+	// Also clean up dose tracking entries before the earliest new start date. An unparseable start yields NaN and
+	// skips the cleanup instead of deleting history against an unknown boundary.
+	const earliestStartDate = Math.min(
+		...newIntakes.map((intake) => {
+			const d = parseLocalDateTime(intake.start);
+			// Use local midnight to compare with the day each dose ID refers to
+			return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+		})
+	);
 	if (!Number.isNaN(earliestStartDate)) {
 		// Re-fetch after possible migrations
 		const updatedDoseRows = await database

@@ -273,4 +273,82 @@ describe("dose ID migration on schedule change", () => {
 			]);
 		});
 	});
+
+	describe("journal note of the final winner", () => {
+		type Row = Omit<RowSpec, "doseId"> & { day: number; form: "canonical" | "legacy" };
+		const cases: Array<[string, Row[], string | null]> = [
+			[
+				"a newer note of a removed source duplicate beats the older note of the migrating row when the target has none",
+				[
+					{ day: 17, form: "legacy", note: "newer note", noteUpdatedAt: 1_760_000_500 },
+					{ day: 17, form: "canonical", note: "older note", noteUpdatedAt: 1_760_000_100 },
+					{ day: 18, form: "canonical" },
+				],
+				"newer note",
+			],
+			[
+				"the winner keeps its own note when the migrating row and a duplicate have newer ones",
+				[
+					{ day: 17, form: "legacy", note: "newer note", noteUpdatedAt: 1_760_000_500 },
+					{ day: 17, form: "canonical", note: "older note", noteUpdatedAt: 1_760_000_100 },
+					{ day: 18, form: "canonical", note: "target note", noteUpdatedAt: 1_700_000_000 },
+				],
+				"target note",
+			],
+			[
+				"the migrating row keeps its own note when it wins over a skipped target with a newer note",
+				[
+					{ day: 17, form: "legacy", note: "newer note", noteUpdatedAt: 1_760_000_500 },
+					{ day: 17, form: "canonical", note: "own note", noteUpdatedAt: 1_760_000_100 },
+					{ day: 18, form: "canonical", state: "skipped", note: "skipped note", noteUpdatedAt: 1_760_000_900 },
+				],
+				"own note",
+			],
+			[
+				"the newest note of any removed row moves to a winner without one, across source duplicates and the target",
+				[
+					{ day: 17, form: "legacy", note: "older note", noteUpdatedAt: 1_760_000_100 },
+					{ day: 17, form: "canonical" },
+					{ day: 18, form: "legacy", state: "skipped", note: "newest note", noteUpdatedAt: 1_760_000_900 },
+				],
+				"newest note",
+			],
+		];
+
+		it.each(cases)("%s", async (_title, rowSpecs, expectedNote) => {
+			const medId = await createMedication();
+			for (const row of rowSpecs) {
+				const doseId = row.form === "legacy" ? legacyId(medId, row.day) : canonicalId(medId, row.day);
+				await insertRow(medId, { ...row, doseId });
+			}
+
+			const response = await putSchedule(medId);
+
+			expect(response.statusCode, response.body).toBe(200);
+			const rows = await readRows(medId);
+			expect(rows).toHaveLength(1);
+			expect(rows[0].doseId).toBe(canonicalId(medId, 18));
+			expect(rows[0].note).toBe(expectedNote);
+		});
+	});
+
+	describe("earliest start cleanup", () => {
+		it("keeps all rows when a new start cannot be parsed", async () => {
+			const medId = await createMedication();
+			await insertRow(medId, { doseId: canonicalId(medId, 3) });
+
+			await productionDb.withImmediateWriteTransaction(async (transactionDb) => {
+				await migration.migrateDoseIdsForScheduleChange({
+					database: transactionDb,
+					userId: USER_ID,
+					medicationId: medId,
+					oldIntakes: [intake(OLD_START)],
+					newIntakes: [intake("not-a-date")],
+					log: { warn: vi.fn() },
+				});
+			});
+
+			expect((await readRows(medId)).map((row) => row.doseId)).toEqual([canonicalId(medId, 3)]);
+		});
+	});
 });

@@ -493,6 +493,22 @@ describe("useRefill", () => {
 			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
 		});
 
+		it("starts a new attempt with a new key after an identity switch without reopening the dialog", async () => {
+			mockFetch().mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			act(() => result.current.clearRefillState());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
+		});
+
 		it.each([
 			["the packs change", (api: ReturnType<typeof useRefill>) => api.setRefillPacks(2)],
 			["the loose amount changes", (api: ReturnType<typeof useRefill>) => api.setRefillLoose(3)],

@@ -62,6 +62,13 @@ vi.mock("../services/notifications/builders.js", () => ({
 	buildPrescriptionReminderPushNotification: buildPrescriptionReminderPushNotificationMock,
 }));
 
+vi.mock("../services/as-needed-intakes-service.js", async () => {
+	const actual = await vi.importActual<typeof import("../services/as-needed-intakes-service.js")>(
+		"../services/as-needed-intakes-service.js"
+	);
+	return { ...actual, getActiveAsNeededStockEffectsMilli: vi.fn(async () => new Map<number, number>()) };
+});
+
 vi.mock("../utils/scheduler-utils.js", async () => {
 	const actual = await vi.importActual<typeof import("../utils/scheduler-utils.js")>("../utils/scheduler-utils.js");
 	return {

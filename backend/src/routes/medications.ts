@@ -14,7 +14,7 @@ import {
 	getActiveAsNeededStockEffectsMilli,
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
-import { computeMedicationCurrentStockRaw } from "../services/current-stock.js";
+import { computeMedicationCurrentStockRaw, floorToStockMilli } from "../services/current-stock.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
@@ -414,7 +414,7 @@ const stockAdjustmentBodySchema = {
 	type: "object",
 	required: ["stockAdjustment"],
 	properties: {
-		stockAdjustment: { type: "number" },
+		stockAdjustment: { type: "integer" },
 		looseTablets: { type: "integer", minimum: 0 },
 		totalPills: { type: "integer", minimum: 0 },
 		packageAmountValue: { type: "integer", minimum: 0 },
@@ -945,7 +945,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 					nowMs: changedAt.getTime(),
 				});
 				const scheduleStockRebaseMilli =
-					(current.scheduleStockRebaseMilli ?? 0) + Math.round((stockBeforeTransition - stockAfterTransition) * 1000);
+					(current.scheduleStockRebaseMilli ?? 0) + floorToStockMilli(stockBeforeTransition - stockAfterTransition);
 				const [rebased] = await transactionDb
 					.update(medications)
 					.set({ scheduleStockRebaseMilli })
@@ -1248,7 +1248,9 @@ export async function medicationRoutes(app: FastifyInstance) {
 				packageAmountValue?: number;
 				packCount?: number;
 			};
-			if (typeof stockAdjustment !== "number") return reply.badRequest("stockAdjustment must be a number");
+			if (typeof stockAdjustment !== "number" || !Number.isInteger(stockAdjustment)) {
+				return reply.badRequest("stockAdjustment must be an integer");
+			}
 			if (
 				looseTablets !== undefined &&
 				(typeof looseTablets !== "number" || !Number.isInteger(looseTablets) || looseTablets < 0)

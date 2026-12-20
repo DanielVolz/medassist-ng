@@ -23,6 +23,20 @@ type CurrentStockOptions = {
 	nowMs?: number;
 };
 
+/** Groups dose rows by the medication encoded in their dose ID; rows with an unparseable ID are ignored. */
+export function groupDosesByMedication(doses: DoseRow[]): Map<number, DoseRow[]> {
+	const dosesByMedication = new Map<number, DoseRow[]>();
+	for (const dose of doses) {
+		const parsedDose = parseDoseId(dose.doseId);
+		if (!parsedDose) continue;
+
+		const existing = dosesByMedication.get(parsedDose.medicationId) ?? [];
+		existing.push(dose);
+		dosesByMedication.set(parsedDose.medicationId, existing);
+	}
+	return dosesByMedication;
+}
+
 function getDoseTakenAtMs(dose: DoseRow): number {
 	const rawTakenAt = Number(dose.takenAt);
 	if (Number.isFinite(rawTakenAt)) {
@@ -32,17 +46,20 @@ function getDoseTakenAtMs(dose: DoseRow): number {
 	return new Date(dose.takenAt).getTime();
 }
 
-export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): number {
-	const { medication, doses, stockCalculationMode, asNeededStockEffectMilli = 0, nowMs = Date.now() } = options;
+/** Stock stored on the medication row before scheduled and recorded consumption is applied. */
+function computeMedicationStoredStock(medication: MedicationRow): number {
+	const structuralStock = isAmountBasedPackageType(medication.packageType)
+		? medication.looseTablets
+		: medication.packCount * medication.blistersPerPack * medication.pillsPerBlister + medication.looseTablets;
+	return structuralStock + (medication.stockAdjustment ?? 0) + (medication.scheduleStockRebaseMilli ?? 0) / 1000;
+}
+
+/** Consumption counted against the stored stock since the medication's last stock correction. */
+export function computeMedicationConsumed(options: CurrentStockOptions): number {
+	const { medication, doses, stockCalculationMode, nowMs = Date.now() } = options;
 
 	const schedule = normalizeMedicationSchedule(medication);
 	const intakes = schedule.intakes;
-
-	const baseStock = isAmountBasedPackageType(medication.packageType)
-		? medication.looseTablets + (medication.stockAdjustment ?? 0)
-		: medication.packCount * medication.blistersPerPack * medication.pillsPerBlister +
-			medication.looseTablets +
-			(medication.stockAdjustment ?? 0);
 
 	const relevantDoses = doses.filter((dose) => !dose.dismissed);
 	const stockCorrectionCutoff = medication.lastStockCorrectionAt
@@ -87,6 +104,8 @@ export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): 
 				}
 			}
 
+			// Known limitation (#1325): the cutoff is date-based, so an automatic-mode dose taken early on the
+			// correction or refill day can be deducted again once its scheduled occurrence passes.
 			const stockCorrectionDateOnly =
 				stockCorrectionCutoff > 0 ? getDateOnlyTimestamp(new Date(stockCorrectionCutoff)) : 0;
 			const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
@@ -128,10 +147,23 @@ export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): 
 		});
 	}
 
-	return Math.max(
-		0,
-		baseStock + (medication.scheduleStockRebaseMilli ?? 0) / 1000 - consumed - asNeededStockEffectMilli / 1000
-	);
+	return consumed;
+}
+
+/**
+ * Converts a stock amount to the whole thousandths a stock snapshot persists, never rounding up past the true
+ * amount. The micro-unit rounding first absorbs floating-point noise, so an exact amount is not floored a step short.
+ */
+export function floorToStockMilli(amount: number): number {
+	return Math.floor(Math.round(amount * 1_000_000) / 1000);
+}
+
+export function computeMedicationCurrentStockRaw(options: CurrentStockOptions): number {
+	const { medication, asNeededStockEffectMilli = 0 } = options;
+	const stock =
+		computeMedicationStoredStock(medication) - computeMedicationConsumed(options) - asNeededStockEffectMilli / 1000;
+	// Rounding absorbs floating-point drift from fractional usages, so whole stock is not floored one unit short.
+	return Math.max(0, Math.round(stock * 1_000_000) / 1_000_000);
 }
 
 export function computeMedicationCurrentStock(options: CurrentStockOptions): number {

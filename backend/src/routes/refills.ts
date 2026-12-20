@@ -1,14 +1,20 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
-import { medications, refillHistory } from "../db/schema.js";
+import { doseTracking, medications, refillHistory, userSettings } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
 import {
+	filterScheduledDoseRows,
 	getActiveAsNeededStockEffectMilli,
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
+import {
+	computeMedicationConsumed,
+	computeMedicationCurrentStockRaw,
+	floorToStockMilli,
+} from "../services/current-stock.js";
 import type { AuthUser } from "../types/fastify.js";
 import {
 	applyOpenApiRouteStandards,
@@ -19,6 +25,7 @@ import {
 import {
 	isAmountBasedPackageType,
 	isDiscreteCountPackageType,
+	isLiquidContainerPackageType,
 	isPackageAmountPackageType,
 	normalizePackageType,
 } from "../utils/package-profiles.js";
@@ -170,7 +177,11 @@ export async function refillRoutes(app: FastifyInstance) {
 				? effectiveLoosePillsAdded
 				: effectivePacksAdded * pillsPerPack + effectiveLoosePillsAdded;
 
-			if (effectivePacksAdded < 1 && effectiveLoosePillsAdded < 1) {
+			// Amount-based stock only grows by quantity, so a pack count without a quantity adds nothing.
+			const addsNothing = isAmountBased
+				? effectiveLoosePillsAdded < 1
+				: effectivePacksAdded < 1 && effectiveLoosePillsAdded < 1;
+			if (addsNothing) {
 				return reply.status(400).send({ error: "Must add at least one pack or some loose pills" });
 			}
 
@@ -210,12 +221,36 @@ export async function refillRoutes(app: FastifyInstance) {
 
 				const refillBaselineAt = new Date();
 				const activeEffectMilli = await getActiveAsNeededStockEffectMilli(transactionDb, userId, medId);
-				const structuralStock = isAmountBased
-					? current.looseTablets + (current.stockAdjustment ?? 0)
-					: current.packCount * pillsPerPack + current.looseTablets + (current.stockAdjustment ?? 0);
-				const targetCurrentStock =
-					structuralStock + (current.scheduleStockRebaseMilli ?? 0) / 1000 - activeEffectMilli / 1000 + totalPillsAdded;
-				const targetMilli = Math.round(targetCurrentStock * 1000);
+				const [settings] = await transactionDb
+					.select({ stockCalculationMode: userSettings.stockCalculationMode })
+					.from(userSettings)
+					.where(eq(userSettings.userId, userId));
+				const doseRows = await transactionDb
+					.select()
+					.from(doseTracking)
+					.where(and(eq(doseTracking.userId, userId), like(doseTracking.doseId, `${medId}-%`)));
+				const doses = await filterScheduledDoseRows(transactionDb, userId, doseRows);
+				// The refill resets the consumption baseline below, so the target must start from the
+				// stock actually left after scheduled intakes, not from the structural pack contents.
+				const stockCalculationMode = settings?.stockCalculationMode === "manual" ? "manual" : "automatic";
+				const stockBeforeRefill = computeMedicationCurrentStockRaw({
+					medication: current,
+					doses,
+					stockCalculationMode,
+					asNeededStockEffectMilli: activeEffectMilli,
+					nowMs: refillBaselineAt.getTime(),
+				});
+				const stockAfterRefill = stockBeforeRefill + totalPillsAdded;
+				// Doses taken ahead of schedule stay counted after the baseline reset. They are already part of
+				// stockBeforeRefill, so the stored stock must include them to avoid subtracting them twice.
+				const retainedConsumption = computeMedicationConsumed({
+					medication: { ...current, lastStockCorrectionAt: refillBaselineAt },
+					doses,
+					stockCalculationMode,
+					nowMs: refillBaselineAt.getTime(),
+				});
+				const targetCurrentStock = stockAfterRefill + retainedConsumption;
+				const targetMilli = floorToStockMilli(targetCurrentStock);
 				if (!Number.isSafeInteger(targetMilli)) return "unresolvable" as const;
 				const targetWhole = Math.trunc(targetMilli / 1000);
 				const rebaseMilli = targetMilli - targetWhole * 1000;
@@ -237,6 +272,15 @@ export async function refillRoutes(app: FastifyInstance) {
 					newLooseTablets = targetWhole;
 					newTotalAmount = Math.max(newTotalAmount, targetWhole);
 					newStockAdjustment = 0;
+				} else if (isLiquidContainerPackageType(packageType)) {
+					// Keep the representation of stock corrections and the edit form: the bottles' capacity in the
+					// amount fields and the difference to the remaining amount in the adjustment. Storing the
+					// remaining amount there would make an unchanged edit form look like a stock change.
+					newPackCount = Math.max(1, Math.ceil(targetWhole / amountPerPackage));
+					const bottleCapacity = Math.round(newPackCount * amountPerPackage);
+					newLooseTablets = bottleCapacity;
+					newTotalAmount = bottleCapacity;
+					newStockAdjustment = targetWhole - bottleCapacity;
 				} else if (isPackageAmountPackage) {
 					newPackCount = Math.max(1, Math.ceil(targetWhole / amountPerPackage));
 					newLooseTablets = targetWhole;
@@ -271,14 +315,14 @@ export async function refillRoutes(app: FastifyInstance) {
 						usedPrescription: usePrescription,
 					})
 					.returning();
-				return { refill, targetCurrentStock, newPackCount, newLooseTablets };
+				return { refill, stockAfterRefill, newPackCount, newLooseTablets };
 			});
 			if (!mutation) return reply.notFound("Medication not found");
 			if (mutation === "conflict") return reply.status(409).send({ error: "Medication changed; retry refill" });
 			if (mutation === "unresolvable") {
 				return reply.status(409).send({ error: "Current stock cannot be resolved safely" });
 			}
-			const { refill, targetCurrentStock, newPackCount, newLooseTablets } = mutation;
+			const { refill, stockAfterRefill, newPackCount, newLooseTablets } = mutation;
 
 			return {
 				success: true,
@@ -293,7 +337,7 @@ export async function refillRoutes(app: FastifyInstance) {
 				newStock: {
 					packCount: newPackCount,
 					looseTablets: newLooseTablets,
-					totalPills: targetCurrentStock,
+					totalPills: stockAfterRefill,
 				},
 				prescription: {
 					used: usePrescription,

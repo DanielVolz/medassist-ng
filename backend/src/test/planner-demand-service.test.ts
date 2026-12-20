@@ -32,6 +32,8 @@ async function insertMedication(options: {
 	packCount?: number;
 	pillsPerBlister?: number;
 	looseTablets?: number;
+	stockAdjustment?: number;
+	scheduleStockRebaseMilli?: number;
 	intakes?: Array<{ usage: number; every: number; start: string }>;
 	isObsolete?: boolean;
 }): Promise<void> {
@@ -40,8 +42,8 @@ async function insertMedication(options: {
 		sql: `INSERT INTO medications (
 			id, user_id, name, generic_name, taken_by_json, medication_form, package_type,
 			pack_count, blisters_per_pack, pills_per_blister, loose_tablets, stock_adjustment,
-			usage_json, every_json, start_json, intakes_json, is_obsolete
-		) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, 1, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			schedule_stock_rebase_milli, usage_json, every_json, start_json, intakes_json, is_obsolete
+		) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		args: [
 			options.id,
 			options.userId,
@@ -52,6 +54,8 @@ async function insertMedication(options: {
 			options.packCount ?? 1,
 			options.pillsPerBlister ?? 10,
 			options.looseTablets ?? 0,
+			options.stockAdjustment ?? 0,
+			options.scheduleStockRebaseMilli ?? 0,
 			JSON.stringify(intakes.map((intake) => intake.usage)),
 			JSON.stringify(intakes.map((intake) => intake.every)),
 			JSON.stringify(intakes.map((intake) => intake.start)),
@@ -184,5 +188,73 @@ describe("calculatePlannerDemandRows", () => {
 			now: fixedNow,
 		});
 		expect(row.currentPills).toBe(1);
+	});
+	describe("blister and loose split", () => {
+		const range = {
+			startDate: new Date("2026-01-05T00:00:00.000Z"),
+			endDate: new Date("2026-01-07T00:00:00.000Z"),
+			now: fixedNow,
+		};
+
+		async function calculateSingleRow(medication: Parameters<typeof insertMedication>[0]) {
+			await testClient.execute("INSERT INTO users (id, username) VALUES (1, 'planner-owner')");
+			await testClient.execute("INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (1, 'manual')");
+			await insertMedication(medication);
+			const [row] = await calculatePlannerDemandRows({ userId: 1, ...range });
+			return row;
+		}
+
+		it("consumes loose units first and keeps full blisters intact while loose stock covers the demand", async () => {
+			const row = await calculateSingleRow({ id: 1, userId: 1, packCount: 1, looseTablets: 15 });
+
+			expect(row).toMatchObject({ currentPills: 25, plannerUsage: 2, fullBlisters: 1, loosePills: 13 });
+		});
+
+		it("does not report more loose units than remain after a negative adjustment following a refill", async () => {
+			const row = await calculateSingleRow({
+				id: 1,
+				userId: 1,
+				packCount: 1,
+				looseTablets: 16,
+				stockAdjustment: -20,
+				intakes: [{ usage: 1, every: 1, start: "2099-01-01T08:00:00.000Z" }],
+			});
+
+			expect(row).toMatchObject({ currentPills: 6, plannerUsage: 0, fullBlisters: 0, loosePills: 6 });
+		});
+
+		it("includes a positive schedule rebase in the loose split", async () => {
+			const row = await calculateSingleRow({
+				id: 1,
+				userId: 1,
+				packCount: 1,
+				scheduleStockRebaseMilli: 3000,
+				intakes: [{ usage: 1, every: 1, start: "2099-01-01T08:00:00.000Z" }],
+			});
+
+			expect(row).toMatchObject({ currentPills: 13, plannerUsage: 0, fullBlisters: 1, loosePills: 3 });
+		});
+
+		it.each([
+			{ name: "loose units only", packCount: 0, looseTablets: 5, stockAdjustment: 0, rebaseMilli: 0 },
+			{ name: "packed and loose units", packCount: 1, looseTablets: 15, stockAdjustment: 0, rebaseMilli: 0 },
+			{ name: "negative adjustment", packCount: 1, looseTablets: 16, stockAdjustment: -20, rebaseMilli: 0 },
+			{ name: "positive rebase", packCount: 1, looseTablets: 0, stockAdjustment: 0, rebaseMilli: 3000 },
+			{ name: "demand beyond stock", packCount: 1, looseTablets: 0, stockAdjustment: -9, rebaseMilli: 0 },
+		])("splits exactly the stock left after the period: $name", async (scenario) => {
+			const row = await calculateSingleRow({
+				id: 1,
+				userId: 1,
+				packCount: scenario.packCount,
+				looseTablets: scenario.looseTablets,
+				stockAdjustment: scenario.stockAdjustment,
+				scheduleStockRebaseMilli: scenario.rebaseMilli,
+			});
+
+			expect(row.plannerUsage).toBe(2);
+			expect(row.fullBlisters * row.blisterSize + row.loosePills).toBe(
+				Math.max(0, row.currentPills - row.plannerUsage)
+			);
+		});
 	});
 });

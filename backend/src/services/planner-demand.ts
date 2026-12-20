@@ -91,23 +91,16 @@ export async function calculatePlannerDemandRows(options: PlannerDemandOptions):
 		const pillsPerBlister = row.pillsPerBlister ?? 1;
 		const packCount = row.packCount ?? 1;
 		const blistersPerPack = row.blistersPerPack ?? 1;
-		const looseTablets = row.looseTablets ?? 0;
-		const stockAdjustment = row.stockAdjustment ?? 0;
 		const packageType = normalizePackageType(row.packageType);
 		const isTopical = medForm === "topical" || isTubePackageType(packageType);
-		const originalTotalPills = isAmountBasedPackageType(packageType)
-			? looseTablets + stockAdjustment
-			: packCount * blistersPerPack * pillsPerBlister + looseTablets + stockAdjustment;
 
-		const currentStock = isTopical
-			? originalTotalPills
-			: computeMedicationCurrentStock({
-					medication: row,
-					doses: takenDoses,
-					stockCalculationMode,
-					asNeededStockEffectMilli: asNeededEffects.get(row.id) ?? 0,
-					nowMs: now.getTime(),
-				});
+		const currentStock = computeMedicationCurrentStock({
+			medication: row,
+			doses: takenDoses,
+			stockCalculationMode,
+			asNeededStockEffectMilli: asNeededEffects.get(row.id) ?? 0,
+			nowMs: now.getTime(),
+		});
 		const effectivePlannerStart = includeUntilStart ? now : startDate;
 		const usageTotal = isTopical ? 0 : calculateUsageInRange(plannerSchedules, effectivePlannerStart, endDate);
 		const blistersNeeded = pillsPerBlister > 0 ? Math.ceil(usageTotal / pillsPerBlister) : 0;
@@ -120,12 +113,11 @@ export async function calculatePlannerDemandRows(options: PlannerDemandOptions):
 			fullBlisters = 0;
 			loosePills = availableAfterPeriod;
 		} else {
-			const totalConsumedByEnd = originalTotalPills - availableAfterPeriod;
-			const looseConsumedByEnd = Math.min(totalConsumedByEnd, looseTablets);
-			const loosePillsRemaining = Math.max(0, looseTablets - looseConsumedByEnd);
-			const blisterPillsConsumed = totalConsumedByEnd - looseConsumedByEnd;
-			const originalBlisterPills = originalTotalPills - looseTablets;
-			const blisterPillsRemaining = Math.max(0, originalBlisterPills - blisterPillsConsumed);
+			// Split the remaining stock itself, so stock adjustments and schedule rebases cannot make the parts
+			// disagree with it. Loose units are consumed first, so the remaining stock fills the blisters first.
+			const blisterCapacity = Math.max(0, packCount * blistersPerPack * pillsPerBlister);
+			const blisterPillsRemaining = Math.min(blisterCapacity, availableAfterPeriod);
+			const loosePillsRemaining = availableAfterPeriod - blisterPillsRemaining;
 
 			fullBlisters = pillsPerBlister > 0 ? Math.floor(blisterPillsRemaining / pillsPerBlister) : 0;
 			const openBlisterPills = pillsPerBlister > 0 ? blisterPillsRemaining % pillsPerBlister : 0;

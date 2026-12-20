@@ -763,7 +763,11 @@ export async function checkAndSendIntakeRemindersForUser(
 	// decides, not when the dose was marked.
 	if (settings.skipRemindersForTakenDoses) {
 		const beforeFilterCount = remindersToSend.length;
-		const handledDoseIds = new Set(trackedDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
+		// Read separately from the stock rows above: those precede several awaits, and a dose the user takes or
+		// skips meanwhile must still suppress its reminder. One read per user and run.
+		const currentDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
+		const currentScheduledDoses = await filterScheduledDoseRows(db, settings.userId, currentDoseRows);
+		const handledDoseIds = new Set(currentScheduledDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
 
 		// Filter out reminders for doses that were already handled
 		remindersToSend = remindersToSend.filter((intake) => {

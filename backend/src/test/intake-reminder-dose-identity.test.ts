@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestApp, closeTestApp } from "./setup.js";
 
-const { testClient, testDb, dataDir, sendPushNotificationMock } = vi.hoisted(() => {
+const { testClient, testDb, dataDir, sendPushNotificationMock, duringStockEffectRead } = vi.hoisted(() => {
 	const { createClient } = require("@libsql/client");
 	const { drizzle } = require("drizzle-orm/libsql");
 	const { mkdtempSync: makeTempDir } = require("node:fs");
@@ -15,12 +15,26 @@ const { testClient, testDb, dataDir, sendPushNotificationMock } = vi.hoisted(() 
 		testDb: drizzle(client),
 		dataDir: makeTempDir(joinPath(getTmpDir(), "medassist-intake-identity-")),
 		sendPushNotificationMock: vi.fn(),
+		duringStockEffectRead: { run: undefined as (() => Promise<void>) | undefined },
 	};
 });
 
 vi.mock("../db/client.js", () => ({ db: testDb, migrationsReady: Promise.resolve() }));
 vi.mock("../db/path-utils.js", () => ({ getDataDir: () => dataDir }));
 vi.mock("../plugins/env.js", () => ({ env: { PUBLIC_APP_URL: undefined, CORS_ORIGINS: "*" } }));
+// Lets a test act while the scheduler awaits the stock effects, after it has read the user's dose rows.
+vi.mock("../services/as-needed-intakes-service.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../services/as-needed-intakes-service.js")>();
+	return {
+		...actual,
+		getActiveAsNeededStockEffectsMilli: vi.fn(
+			async (...args: Parameters<typeof actual.getActiveAsNeededStockEffectsMilli>) => {
+				await duringStockEffectRead.run?.();
+				return actual.getActiveAsNeededStockEffectsMilli(...args);
+			}
+		),
+	};
+});
 vi.mock("../services/notification-actions-service.js", () => ({
 	createNotificationActionContext: vi.fn(async () => null),
 	storeNotificationActionGroupNtfyMessageId: vi.fn(),
@@ -148,6 +162,7 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 
 	beforeEach(async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
+		duringStockEffectRead.run = undefined;
 		sendPushNotificationMock.mockReset();
 		sendPushNotificationMock.mockResolvedValue({ success: true });
 		await testClient.execute("DROP TRIGGER IF EXISTS simulate_concurrent_dose");
@@ -335,6 +350,30 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 				await insertDose(canonicalDoseId(20), "skipped");
 
 				await runCheck(settings);
+
+				expect(sendPushNotificationMock).not.toHaveBeenCalled();
+			});
+		});
+
+		describe("a dose handled while the reminder is being prepared", () => {
+			beforeEach(async () => {
+				setClock("UTC", "2026-12-20T12:00:00.000Z");
+				// The advance reminder for today's dose is due ten minutes ahead.
+				await insertMedication(["12:10"]);
+			});
+
+			it("sends the reminder when nothing is recorded meanwhile", async () => {
+				duringStockEffectRead.run = async () => undefined;
+
+				await runCheck({ ...pushSettings, timezone: "UTC" });
+
+				expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
+			});
+
+			it.each(["taken", "skipped"] as const)("suppresses the reminder for a dose %s meanwhile", async (state) => {
+				duringStockEffectRead.run = () => insertDose(canonicalDoseId(20), state, "2026-12-20T12:00:00.000Z");
+
+				await runCheck({ ...pushSettings, timezone: "UTC" });
 
 				expect(sendPushNotificationMock).not.toHaveBeenCalled();
 			});

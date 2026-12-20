@@ -78,6 +78,8 @@ function mockReminderQueries(medicationRows: Array<Record<string, unknown>>) {
 	vi.mocked(db.select)
 		.mockImplementationOnce(() => mockSelectWhere([{ username: "test-user" }]))
 		.mockImplementationOnce(() => mockSelectWhere(medicationRows))
+		// Rows of the due candidate doses, then the taken-dose rows for stock.
+		.mockImplementationOnce(() => mockSelectWhere([]))
 		.mockImplementationOnce(() => mockSelectWhere([]));
 }
 

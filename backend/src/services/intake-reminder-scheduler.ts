@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { canonicalizeDoseId, getDoseDayKeyMs } from "@medassist/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { getDataDir } from "../db/path-utils.js";
 import { doseTracking, medications, users } from "../db/schema.js";
@@ -16,7 +16,7 @@ import {
 
 import { env } from "../plugins/env.js";
 import { getAllUserSettings, type UserSettings } from "../routes/settings.js";
-import { buildDoseId } from "../utils/dose-id.js";
+import { buildDoseId, getDoseIdLookupForms } from "../utils/dose-id.js";
 import { parseIntEnv } from "../utils/env-parsing.js";
 import { escapeHtml } from "../utils/html.js";
 import type { ServiceLogger } from "../utils/logger.js";
@@ -165,6 +165,39 @@ function formatActionContextLog(options: {
 	return `actionMode=${actionMode}, doses=${doseCount}, actions=${actionContext?.actions.length ?? 0}, hasRespondUrl=${actionContext?.respondUrl ? "yes" : "no"}, hasViewUrl=${actionContext?.viewUrl ? "yes" : "no"}, sequenceId=${actionContext?.sequenceId ?? "none"}, groupId=${actionContext?.groupId ?? "n/a"}`;
 }
 
+const DOSE_LOOKUP_CHUNK_SIZE = 500;
+
+/**
+ * Which of `doseIds` are handled, and which are occupied by an as-needed anchor. A dose is handled when any row
+ * exists for it, taken or skipped, under either stored ID form; its identity decides this, not when it was marked.
+ * Only the rows stored under the candidates' ID forms are read, so the work follows the candidates and not the
+ * user's whole dose history. Anchors are not scheduled doses and never count as handled. All IDs are canonical.
+ */
+async function loadCandidateDoseState(
+	userId: number,
+	doseIds: string[]
+): Promise<{ handledDoseIds: Set<string>; anchorDoseIds: Set<string> }> {
+	const lookupForms = [...new Set(doseIds.flatMap(getDoseIdLookupForms))];
+	const storedDoseIds: string[] = [];
+	for (let index = 0; index < lookupForms.length; index += DOSE_LOOKUP_CHUNK_SIZE) {
+		const rows = await db
+			.select({ doseId: doseTracking.doseId })
+			.from(doseTracking)
+			.where(
+				and(
+					eq(doseTracking.userId, userId),
+					inArray(doseTracking.doseId, lookupForms.slice(index, index + DOSE_LOOKUP_CHUNK_SIZE))
+				)
+			);
+		storedDoseIds.push(...rows.map((row) => row.doseId));
+	}
+	const storedAnchorDoseIds = await getAsNeededAnchorDoseIds(db, userId, lookupForms);
+	return {
+		handledDoseIds: new Set(storedDoseIds.filter((doseId) => !storedAnchorDoseIds.has(doseId)).map(canonicalizeDoseId)),
+		anchorDoseIds: new Set([...storedAnchorDoseIds].map(canonicalizeDoseId)),
+	};
+}
+
 async function autoMarkDueIntakesAsTaken(
 	settings: UserSettings & { userId: number },
 	rows: (typeof medications.$inferSelect)[],
@@ -181,15 +214,54 @@ async function autoMarkDueIntakesAsTaken(
 
 	const now = new Date();
 
-	// A dose is handled when any row exists for it, taken or skipped, under either stored ID form. Its identity
-	// decides this; when it was marked does not.
-	const trackedDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
-	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
-	const handledDoseIds = new Set(trackedDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
+	const dueMedications = rows.flatMap((med) => {
+		if (med.isObsolete) {
+			return [];
+		}
+		const schedule = normalizeMedicationSchedule(med);
+		const intakes = schedule.intakes;
+		if (intakes.length === 0) {
+			return [];
+		}
+		const medDisplayName = getMedicationDisplayName({ id: med.id, name: med.name, genericName: med.genericName });
+		const dueIntakes = getTodaysIntakes(
+			medDisplayName,
+			intakes,
+			schedule.takenBy,
+			med.pillWeightMg,
+			locale,
+			tz,
+			med.id,
+			med.doseUnit ?? "mg"
+		).flatMap((intake) => {
+			if (intake.intakeTime.getTime() > now.getTime()) {
+				return [];
+			}
+			if (intake.medicationId === undefined || intake.blisterIndex === undefined) {
+				return [];
+			}
+			const dueIntake = { ...intake, medicationId: intake.medicationId, blisterIndex: intake.blisterIndex };
+			return [{ intake: dueIntake, doseId: buildDoseIdForIntake(dueIntake) }];
+		});
+		return dueIntakes.length > 0 ? [{ med, intakes, dueIntakes }] : [];
+	});
+	const candidateDoseIds = dueMedications.flatMap(({ dueIntakes }) => dueIntakes.map(({ doseId }) => doseId));
+	if (candidateDoseIds.length === 0) {
+		logger.debug(`[IntakeReminder] Auto-mark completed for userId=${settings.userId}: no due intakes`);
+		return 0;
+	}
+
 	// Anchors are compared with the canonical dose ID, also when one occupies the legacy form of a scheduled ID.
-	const reservedAnchorDoseIds = new Set(
-		[...(await getAsNeededAnchorDoseIds(db, settings.userId))].map(canonicalizeDoseId)
+	const { handledDoseIds, anchorDoseIds: reservedAnchorDoseIds } = await loadCandidateDoseState(
+		settings.userId,
+		candidateDoseIds
 	);
+	// Stock counts taken doses only. Skipped doses are covered by the candidate read above.
+	const trackedDoseRows = await db
+		.select()
+		.from(doseTracking)
+		.where(and(eq(doseTracking.userId, settings.userId), eq(doseTracking.dismissed, false)));
+	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
 	const asNeededEffects = await getActiveAsNeededStockEffectsMilli(
 		db,
 		settings.userId,
@@ -198,19 +270,7 @@ async function autoMarkDueIntakesAsTaken(
 
 	let inserted = 0;
 
-	for (const med of rows) {
-		if (med.isObsolete) {
-			continue;
-		}
-
-		const schedule = normalizeMedicationSchedule(med);
-		const intakes = schedule.intakes;
-		if (intakes.length === 0) {
-			continue;
-		}
-
-		const medicationTakenBy = schedule.takenBy;
-		const medDisplayName = getMedicationDisplayName({ id: med.id, name: med.name, genericName: med.genericName });
+	for (const { med, intakes, dueIntakes } of dueMedications) {
 		let remainingStock = computeMedicationCurrentStock({
 			medication: med,
 			doses: trackedDoses,
@@ -221,31 +281,8 @@ async function autoMarkDueIntakesAsTaken(
 		if (remainingStock <= 0) {
 			continue;
 		}
-		const todaysIntakes = getTodaysIntakes(
-			medDisplayName,
-			intakes,
-			medicationTakenBy,
-			med.pillWeightMg,
-			locale,
-			tz,
-			med.id,
-			med.doseUnit ?? "mg"
-		);
 
-		for (const intake of todaysIntakes) {
-			if (intake.intakeTime.getTime() > now.getTime()) {
-				continue;
-			}
-			if (intake.medicationId === undefined || intake.blisterIndex === undefined) {
-				continue;
-			}
-
-			const doseId = buildDoseIdForIntake({
-				...intake,
-				medicationId: intake.medicationId,
-				blisterIndex: intake.blisterIndex,
-			});
-
+		for (const { intake, doseId } of dueIntakes) {
 			if (handledDoseIds.has(doseId)) {
 				continue;
 			}
@@ -563,8 +600,11 @@ export async function checkAndSendIntakeRemindersForUser(
 
 	const now = new Date();
 	const state = loadIntakeReminderState(logger);
-	// Taken and skipped rows both stay in; stock ignores skipped doses and the taken-dose filter needs them.
-	const trackedDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
+	// Stock counts taken doses only. The suppression check below reads the candidate doses of both states itself.
+	const trackedDoseRows = await db
+		.select()
+		.from(doseTracking)
+		.where(and(eq(doseTracking.userId, settings.userId), eq(doseTracking.dismissed, false)));
 	const trackedDoses = await filterScheduledDoseRows(db, settings.userId, trackedDoseRows);
 	const asNeededEffects = await getActiveAsNeededStockEffectsMilli(
 		db,
@@ -763,23 +803,13 @@ export async function checkAndSendIntakeRemindersForUser(
 	// decides, not when the dose was marked.
 	if (settings.skipRemindersForTakenDoses) {
 		const beforeFilterCount = remindersToSend.length;
-		// Read separately from the stock rows above: those precede several awaits, and a dose the user takes or
-		// skips meanwhile must still suppress its reminder. One read per user and run.
-		const currentDoseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, settings.userId));
-		const currentScheduledDoses = await filterScheduledDoseRows(db, settings.userId, currentDoseRows);
-		const handledDoseIds = new Set(currentScheduledDoses.map((dose) => canonicalizeDoseId(dose.doseId)));
+		const candidateDoseIds = remindersToSend.map((intake) => buildDoseIdForIntake(intake));
+		// Read now, not with the stock rows above: the awaits since then give the user time to take or skip a dose,
+		// and a stale set would send a reminder for it. One bounded read per user and run.
+		const { handledDoseIds } = await loadCandidateDoseState(settings.userId, candidateDoseIds);
 
 		// Filter out reminders for doses that were already handled
-		remindersToSend = remindersToSend.filter((intake) => {
-			if (intake.medicationId === undefined || intake.blisterIndex === undefined) return true;
-			// Stored IDs were canonicalized above, so build the same canonical ID the clients use.
-			const doseId = buildDoseIdForIntake({
-				...intake,
-				medicationId: intake.medicationId,
-				blisterIndex: intake.blisterIndex,
-			});
-			return !handledDoseIds.has(doseId);
-		});
+		remindersToSend = remindersToSend.filter((intake) => !handledDoseIds.has(buildDoseIdForIntake(intake)));
 
 		const filteredOutCount = beforeFilterCount - remindersToSend.length;
 		if (filteredOutCount > 0) {

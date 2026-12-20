@@ -113,6 +113,25 @@ async function readDoseRows(): Promise<Array<{ doseId: string; dismissed: boolea
 	}));
 }
 
+type RecordedRead = { sql: string; args: unknown[] };
+
+/** The SELECT statements that read dose_tracking rows, with their bound arguments. */
+function recordDoseTrackingReads(): RecordedRead[] {
+	const reads: RecordedRead[] = [];
+	const execute = testClient.execute.bind(testClient);
+	vi.spyOn(testClient, "execute").mockImplementation((...args: unknown[]) => {
+		const statement = args[0] as RecordedRead;
+		if (/^select .* from "dose_tracking"/i.test(statement.sql)) {
+			reads.push({ sql: statement.sql, args: statement.args });
+		}
+		return execute(...(args as Parameters<typeof execute>));
+	});
+	return reads;
+}
+
+const readsAllHistoryOfUser = (read: RecordedRead) =>
+	!read.sql.includes('"dismissed"') && !read.sql.includes('"dose_id" in');
+
 function createLogger() {
 	return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
@@ -176,6 +195,7 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.useRealTimers();
 		if (originalTimezone === undefined) delete process.env.TZ;
 		else process.env.TZ = originalTimezone;
@@ -237,6 +257,52 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 			await runCheck({ timezone: "Europe/Berlin" });
 
 			expect(await readDoseRows()).toEqual([{ doseId: legacyDoseId(20), dismissed: false, takenSource: "manual" }]);
+		});
+
+		describe("reads of the user's dose history", () => {
+			beforeEach(async () => {
+				setClock("UTC", "2026-12-20T12:00:00.000Z");
+				// Rows of other days and another medication, one of them skipped, must not matter to today's dose.
+				await insertDose(canonicalDoseId(10), "taken", "2026-12-10T00:30:00.000Z");
+				await insertDose(canonicalDoseId(11), "skipped");
+				await insertDose(`99-0-${Date.UTC(2026, 11, 20)}`, "skipped");
+			});
+
+			it("reads only the due dose's rows to decide what is handled, and only taken rows for stock", async () => {
+				await insertMedication(["00:30"]);
+				const reads = recordDoseTrackingReads();
+
+				await runCheck({ timezone: "UTC" });
+
+				expect(reads.filter((read) => read.sql.includes('"dose_id" in')).map((read) => read.args)).toEqual([
+					[USER_ID, canonicalDoseId(20)],
+				]);
+				expect(reads.filter((read) => read.sql.includes('"dismissed"'))).toHaveLength(1);
+				expect(reads.filter(readsAllHistoryOfUser)).toEqual([]);
+				expect((await readDoseRows()).filter((row) => row.takenSource === "automatic")).toEqual([
+					{ doseId: canonicalDoseId(20), dismissed: false, takenSource: "automatic" },
+				]);
+			});
+
+			it("reads no dose rows while no dose is due", async () => {
+				await insertMedication(["18:00"]);
+				const reads = recordDoseTrackingReads();
+
+				await runCheck({ timezone: "UTC" });
+
+				expect(reads).toEqual([]);
+			});
+
+			it("still leaves a skipped due dose alone when unrelated rows exist", async () => {
+				await insertMedication(["00:30"]);
+				await insertDose(canonicalDoseId(20), "skipped");
+
+				await runCheck({ timezone: "UTC" });
+
+				expect((await readDoseRows()).filter((row) => row.doseId === canonicalDoseId(20))).toEqual([
+					{ doseId: canonicalDoseId(20), dismissed: true, takenSource: "manual" },
+				]);
+			});
 		});
 
 		it("keeps going when a row for the dose appears between the read and the insert", async () => {
@@ -352,6 +418,45 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 				await runCheck(settings);
 
 				expect(sendPushNotificationMock).not.toHaveBeenCalled();
+			});
+		});
+
+		describe("reads of the user's dose history", () => {
+			beforeEach(async () => {
+				setClock("UTC", "2026-12-20T12:00:00.000Z");
+				await insertMedication(["12:10"]);
+				await insertDose(canonicalDoseId(10), "taken", "2026-12-10T12:10:00.000Z");
+				await insertDose(canonicalDoseId(11), "skipped");
+				await insertDose(`99-0-${Date.UTC(2026, 11, 20)}`, "skipped");
+			});
+
+			it("reads only the reminded dose's rows to suppress, and only taken rows for stock", async () => {
+				await insertDose(canonicalDoseId(20), "skipped");
+				const reads = recordDoseTrackingReads();
+
+				await runCheck({ ...pushSettings, timezone: "UTC" });
+
+				expect(reads.filter((read) => read.sql.includes('"dose_id" in')).map((read) => read.args)).toEqual([
+					[USER_ID, canonicalDoseId(20)],
+				]);
+				expect(reads.filter((read) => read.sql.includes('"dismissed"'))).toHaveLength(1);
+				expect(reads.filter(readsAllHistoryOfUser)).toEqual([]);
+				expect(sendPushNotificationMock).not.toHaveBeenCalled();
+			});
+
+			it("sends the reminder when only unrelated rows exist", async () => {
+				await runCheck({ ...pushSettings, timezone: "UTC" });
+
+				expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
+			});
+
+			it("reads no suppression rows when the filter is off", async () => {
+				const reads = recordDoseTrackingReads();
+
+				await runCheck({ ...pushSettings, skipRemindersForTakenDoses: false, timezone: "UTC" });
+
+				expect(reads.filter((read) => read.sql.includes('"dose_id" in'))).toEqual([]);
+				expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
 			});
 		});
 

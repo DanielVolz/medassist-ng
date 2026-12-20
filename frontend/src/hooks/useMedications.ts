@@ -62,6 +62,8 @@ export interface UseMedicationsReturn {
 	uploadingImage: boolean;
 	clearMedicationsState: () => void;
 	loadMeds: LoadMedications;
+	// A reload bound to the identity at the time of the call, for mutations that reload after their request.
+	captureReload: () => LoadMedications;
 	deleteMed: (id: number, editingId: number | null, resetForm: () => void) => Promise<void>;
 	uploadMedImage: (medId: number, file: File) => Promise<void>;
 	deleteMedImage: (medId: number) => Promise<void>;
@@ -112,8 +114,6 @@ export function useMedications(): UseMedicationsReturn {
 					throw new Error("Invalid medications payload");
 				}
 				setMeds(data);
-				// A newer load is already waiting and may have seen newer data than this response.
-				if (queue.next === null) setRefreshFailed(false);
 				return "applied";
 			} catch (error: unknown) {
 				if (!isCurrent()) return "superseded";
@@ -135,6 +135,9 @@ export function useMedications(): UseMedicationsReturn {
 				const result = await requestMedications(queue);
 				batch.resolve(result);
 				if (queue !== queueRef.current) return;
+				// The failure ends only with an applied batch that has no trailing reload waiting: that reload may
+				// see newer data, and this decision and the start of the trailing request happen in one step.
+				if (result === "applied" && queue.next === null) setRefreshFailed(false);
 				batch = queue.next;
 				queue.next = null;
 			}
@@ -159,8 +162,16 @@ export function useMedications(): UseMedicationsReturn {
 		[runQueue]
 	);
 
+	// A mutation takes its reload at its start. After an in-place identity change (`clearMedicationsState`) the
+	// reload of a mutation from before the change resolves "superseded" without touching the new identity's queue.
+	const captureReload = useCallback((): LoadMedications => {
+		const queue = queueRef.current;
+		return (options) => (queue === queueRef.current ? loadMeds(options) : Promise.resolve("superseded"));
+	}, [loadMeds]);
+
 	const deleteMed = useCallback(
 		async (id: number, editingId: number | null, resetForm: () => void) => {
+			const reload = captureReload();
 			try {
 				const response = await authFetch(`/api/medications/${id}`, { method: "DELETE" });
 				if (!response.ok) {
@@ -170,13 +181,14 @@ export function useMedications(): UseMedicationsReturn {
 				log.warn("[useMedications] delete medication failed", { medicationId: id, error: getErrorMessage(error) });
 			}
 			if (editingId === id) resetForm();
-			loadMeds();
+			void reload();
 		},
-		[authFetch, loadMeds]
+		[authFetch, captureReload]
 	);
 
 	const uploadMedImage = useCallback(
 		async (medId: number, file: File) => {
+			const reload = captureReload();
 			setUploadingImage(true);
 			const formData = new FormData();
 			formData.append("file", file);
@@ -199,7 +211,7 @@ export function useMedications(): UseMedicationsReturn {
 					throw new Error(code);
 				}
 
-				loadMeds();
+				void reload();
 			} catch (error) {
 				if (error instanceof Error) {
 					// Network failures (fetch itself throws) produce browser-specific messages.
@@ -214,11 +226,12 @@ export function useMedications(): UseMedicationsReturn {
 				setUploadingImage(false);
 			}
 		},
-		[authFetch, loadMeds]
+		[authFetch, captureReload]
 	);
 
 	const deleteMedImage = useCallback(
 		async (medId: number) => {
+			const reload = captureReload();
 			try {
 				const response = await authFetch(`/api/medications/${medId}/image`, { method: "DELETE" });
 				if (!response.ok) {
@@ -230,9 +243,9 @@ export function useMedications(): UseMedicationsReturn {
 					error: getErrorMessage(error),
 				});
 			}
-			loadMeds();
+			void reload();
 		},
-		[authFetch, loadMeds]
+		[authFetch, captureReload]
 	);
 
 	return {
@@ -245,6 +258,7 @@ export function useMedications(): UseMedicationsReturn {
 		uploadingImage,
 		clearMedicationsState,
 		loadMeds,
+		captureReload,
 		deleteMed,
 		uploadMedImage,
 		deleteMedImage,

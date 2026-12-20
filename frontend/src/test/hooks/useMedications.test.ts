@@ -567,6 +567,96 @@ describe("useMedications", () => {
 				expect(loggerMock.warn).not.toHaveBeenCalled();
 			});
 
+			it("turns the reload of a mutation from before an identity change into a no-op for the new identity", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				const reloadOfOldMutation = result.current.captureReload();
+
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+				let next: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					next = result.current.loadMeds({ silent: true });
+				});
+				expect(requests).toHaveLength(1);
+
+				// The old mutation finishes while the new identity's load runs: it must neither queue behind it
+				// nor start a request of its own.
+				let outcome: MedicationLoadResult = "applied";
+				await act(async () => {
+					outcome = await reloadOfOldMutation({ silent: true });
+				});
+				expect(outcome).toBe("superseded");
+				expect(requests).toHaveLength(1);
+
+				await act(async () => {
+					requests[0].ok([{ id: 2, name: "Next" }]);
+					await next;
+				});
+				expect(requests).toHaveLength(1);
+				expect(result.current.meds).toEqual([{ id: 2, name: "Next" }]);
+				expect(result.current.refreshFailed).toBe(false);
+			});
+
+			it("does not set refreshFailed of the new identity when a superseded mutation reloads", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				const reloadOfOldMutation = result.current.captureReload();
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+
+				await act(async () => {
+					await reloadOfOldMutation();
+				});
+
+				expect(requests).toHaveLength(0);
+				expect(result.current.refreshFailed).toBe(false);
+				expect(loggerMock.warn).not.toHaveBeenCalled();
+			});
+
+			it("reloads normally through a reload taken after the identity change", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+				const reload = result.current.captureReload();
+
+				let outcome: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					outcome = reload({ silent: true });
+				});
+				await act(async () => {
+					requests[0].ok([{ id: 3, name: "Current" }]);
+					await outcome;
+				});
+				expect(await outcome).toBe("applied");
+				expect(result.current.meds).toEqual([{ id: 3, name: "Current" }]);
+			});
+
+			it("does not reload for a delete that finishes after an identity change", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				let pending: Promise<void> = Promise.resolve();
+				act(() => {
+					pending = result.current.deleteMed(1, null, vi.fn());
+				});
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+				// The delete request is the only one in flight.
+				expect(requests).toHaveLength(1);
+				await act(async () => {
+					requests[0].ok({});
+					await pending;
+				});
+
+				expect(requests).toHaveLength(1);
+				expect(authFetchMock).not.toHaveBeenCalledWith(MEDICATIONS_URL);
+			});
+
 			it("does not run a queued trailing request of the previous identity and does not leak it into the next one", async () => {
 				const requests = deferredRequests();
 				const { result } = renderHook(() => useMedications());

@@ -17,7 +17,7 @@ export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefre
 	const [retrying, setRetrying] = useState(false);
 	// Whether the Retry button holds the user's focus, independent of what any load ended with: the notice can be
 	// removed by this retry or by any other load (a background reload, a later retry). A blur to another element
-	// ends the ownership; a blur to nothing (the button turned disabled while retrying) keeps it.
+	// ends the ownership. The button stays focusable while a retry runs, so it never loses focus by itself.
 	const retryOwnsFocusRef = useRef(false);
 
 	useEffect(
@@ -32,6 +32,7 @@ export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefre
 	);
 
 	const retry = async () => {
+		if (retrying) return;
 		retryOwnsFocusRef.current = true;
 		setRetrying(true);
 		try {
@@ -54,7 +55,14 @@ export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefre
 				}}
 			>
 				<span>{t("refill.stockRefreshFailed.message")}</span>
-				<AppButton type="button" tone="secondary" size="xs" onClick={retry} disabled={retrying}>
+				<AppButton
+					type="button"
+					tone="secondary"
+					size="xs"
+					onClick={retry}
+					aria-disabled={retrying}
+					data-disabled={retrying || undefined}
+				>
 					{t("common.retry")}
 				</AppButton>
 			</Stack>

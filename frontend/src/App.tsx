@@ -262,6 +262,7 @@ function AppContent() {
 		meds,
 		refreshFailed,
 		loadMeds,
+		captureReload,
 		recordAsNeededIntake,
 		undoAsNeededIntake,
 		// Refill
@@ -621,11 +622,11 @@ function AppContent() {
 
 	const handleSubmitStockCorrection = async (medId: number) => {
 		if (!stockCorrectionMed) return;
-		await ctx.submitStockCorrection(medId, stockCorrectionMed, loadMeds);
+		await ctx.submitStockCorrection(medId, stockCorrectionMed, captureReload());
 	};
 
 	const handleSubmitRefill = async (medId: number, usePrescription: boolean = false) => {
-		await ctx.submitRefill(medId, loadMeds, usePrescription);
+		await ctx.submitRefill(medId, captureReload(), usePrescription);
 	};
 
 	useEffect(() => {

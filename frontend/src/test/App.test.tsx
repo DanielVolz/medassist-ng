@@ -95,8 +95,15 @@ vi.mock("../components/Lightbox", () => ({
 	Lightbox: ({ src }: { src: string }) => <div>lightbox-open-{src}</div>,
 }));
 
+const medDetailModalProps = vi.hoisted(() => ({
+	current: null as null | { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> },
+}));
+
 vi.mock("../components/MedDetailModal", () => ({
-	MedDetailModal: () => null,
+	MedDetailModal: (props: { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> }) => {
+		medDetailModalProps.current = props;
+		return null;
+	},
 }));
 
 vi.mock("../components/ProfileModal", () => ({
@@ -399,6 +406,35 @@ describe("App", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 		expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+	});
+
+	it("starts a refill with the reload bound to the identity at submit time, not the shared loadMeds", async () => {
+		const loadMeds = vi.fn(async () => "applied");
+		const boundReload = vi.fn(async () => "superseded");
+		const captureReload = vi.fn(() => boundReload);
+		const submitRefill = vi.fn();
+		medDetailModalProps.current = null;
+		appContextMock = {
+			...appContextMock,
+			loadMeds,
+			captureReload,
+			submitRefill,
+			selectedMed: { id: 1, name: "Med", blisters: [], takenBy: [] },
+		};
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+
+		const modalProps = () => medDetailModalProps.current;
+		await waitFor(() => expect(modalProps()).not.toBeNull());
+		await modalProps()?.onSubmitRefill(1, true);
+
+		expect(captureReload).toHaveBeenCalledTimes(1);
+		expect(submitRefill).toHaveBeenCalledWith(1, boundReload, true);
+		expect(loadMeds).not.toHaveBeenCalled();
 	});
 
 	it("shows no outdated-data notice while the data is current or the detail dialog shows its own", async () => {

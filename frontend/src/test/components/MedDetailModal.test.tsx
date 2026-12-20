@@ -685,10 +685,37 @@ describe("MedDetailModal actions", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
 		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
-		expect(screen.getByRole("button", { name: "common.retry" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "common.retry" })).toHaveAttribute("aria-disabled", "true");
 
 		await act(async () => finishRetry());
-		expect(screen.getByRole("button", { name: "common.retry" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: "common.retry" })).toHaveAttribute("aria-disabled", "false");
+	});
+
+	it("keeps the Retry button focused and ignores repeated activation while a retry is pending", async () => {
+		let finishRetry: () => void = () => {};
+		const onRetryRefresh = vi.fn(
+			() =>
+				new Promise<MedicationLoadResult>((resolve) => {
+					finishRetry = () => resolve("failed");
+				})
+		);
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+
+		// The dialog moves its own focus to the detail container on mount; let that settle first.
+		await act(async () => {
+			await new Promise((resolve) => window.requestAnimationFrame(resolve));
+		});
+		const retry = screen.getByRole("button", { name: "common.retry" });
+		retry.focus();
+		fireEvent.click(retry);
+		fireEvent.click(retry);
+
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+		expect(retry).toHaveFocus();
+		expect(retry).not.toBeDisabled();
+
+		await act(async () => finishRetry());
+		expect(retry).toHaveFocus();
 	});
 
 	it("shows the refresh notice message and its retry action on separate lines", () => {

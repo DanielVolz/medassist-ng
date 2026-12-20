@@ -14,14 +14,16 @@ import {
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
 
-// These statuses do not establish that the refill was rolled back. The backend commits the refill
+// A server error status does not establish that the refill was rolled back. The backend commits the refill
 // transaction before it builds and serializes the response, so a 500 can leave the refill stored, and a
-// gateway status from the /api proxy says nothing about whether the backend committed it before the
-// response was lost or timed out. The refill route rejects validation (400), missing medication (404) and
-// conflict (409) cases before it writes anything, so those stay definite failures.
-const UNKNOWN_OUTCOME_STATUSES = new Set([500, 502, 503, 504]);
+// gateway status from the /api proxy (502, 503, 504, or a vendor code such as 524) says nothing about whether
+// the backend committed it before the response was lost or timed out. The refill route rejects validation
+// (400), missing medication (404) and conflict (409) cases before it writes anything, so 4xx stays a
+// definite failure.
+const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 599;
 
-type ReloadMedications = (options?: { silent?: boolean }) => void;
+// Resolves true when the reloaded medications were applied; see useMedications.loadMeds.
+type ReloadMedications = (options?: { silent?: boolean }) => Promise<boolean>;
 
 export interface UseRefillReturn {
 	// Refill state
@@ -205,14 +207,15 @@ export function useRefill(): UseRefillReturn {
 			} catch {
 				// Handled below: a lost response leaves the outcome unknown.
 			}
-			if (res === null || UNKNOWN_OUTCOME_STATUSES.has(res.status)) {
+			if (res === null || isUnknownOutcomeStatus(res.status)) {
 				// The request may have reached the server before the response was lost, and the endpoint has no
-				// idempotency key, so retrying blindly could record the refill twice. Silently reload the
-				// medications so the stock is current (a failed reload keeps the last known list) and report the
-				// uncertainty if this dialog session is still current. Nothing is retried.
-				loadMeds({ silent: true });
+				// idempotency key, so retrying blindly could record the refill twice. Reload the medications
+				// silently and wait for it, keeping the dialog saving (submission disabled) meanwhile. Only a
+				// reload that was applied may claim the stock is current; otherwise say it could not be
+				// refreshed. Nothing is retried. An obsolete session still reloads but leaves the dialog alone.
+				const refreshed = await loadMeds({ silent: true });
 				if (isObsolete()) return;
-				setRefillError(t("refill.errors.unknown"));
+				setRefillError(t(refreshed ? "refill.errors.unknown" : "refill.errors.unknownRefreshFailed"));
 				setRefillSaving(false);
 				return;
 			}

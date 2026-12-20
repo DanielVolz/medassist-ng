@@ -599,7 +599,8 @@
     "title": "Reabastecer",
     "errors": {
       "failed": "Não foi possível guardar o reabastecimento. Tente novamente.",
-      "unknown": "A ligação foi interrompida, por isso não é claro se o reabastecimento foi guardado. Verifique a reserva atualizada (e o histórico de recarga, depois de voltar a abrir este medicamento) antes de tentar novamente, para não o registar duas vezes.",
+      "unknown": "Não foi possível confirmar o reabastecimento, por isso não é claro se foi guardado. A reserva foi atualizada. Verifique-a (e o histórico de recarga, depois de voltar a abrir este medicamento) antes de tentar novamente, para não registar o reabastecimento duas vezes.",
+      "unknownRefreshFailed": "Não foi possível confirmar o reabastecimento, por isso não é claro se foi guardado, e não foi possível atualizar a reserva. Recarregue a aplicação e verifique a reserva e o histórico de recarga antes de tentar novamente, para não registar o reabastecimento duas vezes.",
       "conflict": "O medicamento foi alterado ou não restam reabastecimentos da receita. Recarregue e tente novamente."
     },
     "packs": "Caixas para adicionar",

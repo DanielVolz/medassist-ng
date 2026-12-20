@@ -27,6 +27,10 @@ function parseRequestBody(requestInit: RequestInit | undefined) {
 	return JSON.parse(requestInit?.body as string) as Record<string, unknown>;
 }
 
+// The medication reload reports whether its response was applied, which decides how an unknown refill
+// outcome is worded.
+const reloadApplied = () => vi.fn().mockResolvedValue(true);
+
 function createRefillMedication(overrides: Partial<Medication> = {}): Medication {
 	return {
 		id: 1,
@@ -298,9 +302,8 @@ describe("useRefill", () => {
 	describe("unknown refill outcome", () => {
 		const entry = { id: 7, packsAdded: 1, loosePillsAdded: 0, quantityAdded: 10, createdAt: "2024-03-15" };
 
-		async function submitWithOutcome(settle: () => void) {
+		async function submitWithOutcome(settle: () => void, loadMeds = reloadApplied()) {
 			settle();
-			const loadMeds = vi.fn();
 			const hook = renderHook(() => useRefill());
 			act(() => {
 				hook.result.current.openRefillModal();
@@ -321,6 +324,8 @@ describe("useRefill", () => {
 			["a 502 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 502 })],
 			["a 503 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 503 })],
 			["a 504 gateway response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 504 })],
+			["a 524 timeout response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 524 })],
+			["a 501 response", () => mockFetch().mockResolvedValueOnce({ ok: false, status: 501 })],
 		])(
 			"reports an unknown outcome inline, silently reloads only the medications, and keeps the dialog open after %s",
 			async (_name, settle) => {
@@ -338,6 +343,81 @@ describe("useRefill", () => {
 			}
 		);
 
+		it("states that the stock could not be refreshed when the silent reload did not apply", async () => {
+			const loadMeds = vi.fn().mockResolvedValue(false);
+			const { result } = await submitWithOutcome(
+				() => mockFetch().mockResolvedValueOnce({ ok: false, status: 503 }),
+				loadMeds
+			);
+
+			expect(result.current.refillError).toBe("refill.errors.unknownRefreshFailed");
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
+			expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+			expect(authFetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it("keeps submission disabled and the outcome unreported until the reload has finished", async () => {
+			mockFetch().mockResolvedValueOnce({ ok: false, status: 500 });
+			let finishReload: (applied: boolean) => void = () => {};
+			const loadMeds = vi.fn().mockReturnValue(
+				new Promise<boolean>((resolve) => {
+					finishReload = resolve;
+				})
+			);
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = result.current.submitRefill(1, loadMeds);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(loadMeds).toHaveBeenCalledTimes(1);
+			expect(result.current.refillSaving).toBe(true);
+			expect(result.current.refillError).toBeNull();
+
+			await act(async () => {
+				finishReload(true);
+				await pending;
+			});
+
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.refillError).toBe("refill.errors.unknown");
+		});
+
+		it("leaves a reopened dialog untouched when the reload finishes after the dialog session ended", async () => {
+			mockFetch().mockResolvedValueOnce({ ok: false, status: 502 });
+			let finishReload: (applied: boolean) => void = () => {};
+			const loadMeds = vi.fn().mockReturnValue(
+				new Promise<boolean>((resolve) => {
+					finishReload = resolve;
+				})
+			);
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = result.current.submitRefill(1, loadMeds);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+			act(() => result.current.closeRefillModal());
+			act(() => result.current.openRefillModal());
+
+			await act(async () => {
+				finishReload(false);
+				await pending;
+			});
+
+			expect(result.current.refillError).toBeNull();
+			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.showRefillModal).toBe(true);
+		});
+
 		it("keeps the history that was loaded before the failure", async () => {
 			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
 				ok: true,
@@ -353,7 +433,7 @@ describe("useRefill", () => {
 			(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
 
 			await act(async () => {
-				await result.current.submitRefill(1, vi.fn());
+				await result.current.submitRefill(1, reloadApplied());
 			});
 
 			expect(result.current.refillError).toBe("refill.errors.unknown");
@@ -721,7 +801,7 @@ describe("useRefill", () => {
 				act(() => hook.result.current.openRefillModal());
 				let pending: Promise<void> = Promise.resolve();
 				act(() => {
-					pending = hook.result.current.submitRefill(1, vi.fn());
+					pending = hook.result.current.submitRefill(1, reloadApplied());
 				});
 				return { ...hook, history, post, load: () => load, pending: () => pending };
 			}

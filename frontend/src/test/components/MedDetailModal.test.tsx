@@ -1362,7 +1362,7 @@ describe("MedDetailModal prescription refill cap", () => {
 		act(() => current().setUsePrescriptionRefill(true));
 		act(() => current().setRefillPacks(3));
 		await act(async () => {
-			await current().submitRefill(1, vi.fn(), true);
+			await current().submitRefill(1, vi.fn().mockResolvedValue(true), true);
 		});
 		expect(screen.getByText("refill.errors.unknown")).toBeInTheDocument();
 

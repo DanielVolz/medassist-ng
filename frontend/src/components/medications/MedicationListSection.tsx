@@ -32,6 +32,8 @@ type MedicationListSectionProps = {
 	onNewEntry: (trigger: HTMLElement) => void;
 	onOpenReport: (trigger: HTMLElement) => void;
 	onEdit: (med: Medication, trigger: HTMLElement) => void;
+	// The edit form would start from an outdated list while the last medication reload has failed.
+	editDisabled?: boolean;
 	onRecordNow?: (med: Medication) => void;
 	canRecordNow?: (med: Medication) => boolean;
 	onView: (med: Medication, trigger: HTMLElement) => void;
@@ -55,6 +57,7 @@ export function MedicationListSection({
 	onNewEntry,
 	onOpenReport,
 	onEdit,
+	editDisabled = false,
 	onRecordNow,
 	canRecordNow,
 	onView,
@@ -159,6 +162,7 @@ export function MedicationListSection({
 															color="gray"
 															variant="default"
 															onClick={(event) => onEdit(med, event.currentTarget)}
+															disabled={editDisabled}
 															aria-label={t("medications.list.actionEdit", { name: displayName })}
 														>
 															<Pencil size={18} aria-hidden="true" />

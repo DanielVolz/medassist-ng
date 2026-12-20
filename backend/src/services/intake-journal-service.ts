@@ -1,8 +1,14 @@
-import { type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { canonicalizeDoseId, type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, type SQL, sql } from "drizzle-orm";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
 import { asNeededIntakeEvents, doseTracking, intakeJournal, medications } from "../db/schema.js";
-import { getDoseIdLookupForms, type ParsedDoseId, parseDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
+import {
+	collapseToEffectiveDoseRows,
+	getDoseIdLookupForms,
+	type ParsedDoseId,
+	parseDoseId,
+	pickEffectiveDoseRow,
+} from "../utils/dose-id.js";
 import { normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import type { DoseTrackingSource } from "./dose-tracking-service.js";
 
@@ -372,38 +378,70 @@ export async function deleteIntakeJournalForDoseEvent(input: { userId: number; d
 	});
 }
 
-export async function listIntakeJournalEntriesForUser(input: {
-	userId: number;
-	medicationId?: number;
-	from?: Date;
-	to?: Date;
-	limit?: number;
-}): Promise<IntakeJournalHistoryEntry[]> {
-	const filters = [eq(intakeJournal.userId, input.userId)];
+type HistoryRowOrderKeys = {
+	id: number;
+	scheduledFor: Date;
+	eventOccurredAt: Date | null;
+	updatedAt: Date;
+};
 
-	if (typeof input.medicationId === "number") {
-		filters.push(eq(intakeJournal.medicationId, input.medicationId));
+function isAsNeededHistoryRow(row: { eventId: string | null; eventOccurredAt: Date | null }): boolean {
+	return row.eventId !== null && row.eventOccurredAt !== null;
+}
+
+/** The history order of the SQL query (occurrence, then update time, newest first) with the entry ID as tiebreak. */
+function compareHistoryRows(a: HistoryRowOrderKeys, b: HistoryRowOrderKeys): number {
+	const occurredAtDifference =
+		(b.eventOccurredAt ?? b.scheduledFor).getTime() - (a.eventOccurredAt ?? a.scheduledFor).getTime();
+	if (occurredAtDifference !== 0) return occurredAtDifference;
+	const updatedAtDifference = b.updatedAt.getTime() - a.updatedAt.getTime();
+	if (updatedAtDifference !== 0) return updatedAtDifference;
+	return b.id - a.id;
+}
+
+const DOSE_LOOKUP_CHUNK_SIZE = 500;
+
+/**
+ * The effective row of each scheduled dose in `doseIds`, keyed by canonical dose ID. Only the rows stored under a
+ * listed dose's canonical or legacy ID are read, so the work follows the requested history and not the account's
+ * whole dose log. As-needed anchors are excluded: a companion event marks the row as no scheduled dose, even
+ * when its ID looks like one.
+ */
+async function loadEffectiveDoseRows(
+	userId: number,
+	doseIds: string[]
+): Promise<Map<string, typeof doseTracking.$inferSelect>> {
+	const lookupForms = [...new Set(doseIds.flatMap(getDoseIdLookupForms))];
+	const doseRows: Array<typeof doseTracking.$inferSelect> = [];
+	for (let index = 0; index < lookupForms.length; index += DOSE_LOOKUP_CHUNK_SIZE) {
+		const chunkRows = await db
+			.select({ doseRow: doseTracking })
+			.from(doseTracking)
+			.leftJoin(
+				asNeededIntakeEvents,
+				and(eq(asNeededIntakeEvents.doseTrackingId, doseTracking.id), eq(asNeededIntakeEvents.userId, userId))
+			)
+			.where(
+				and(
+					eq(doseTracking.userId, userId),
+					inArray(doseTracking.doseId, lookupForms.slice(index, index + DOSE_LOOKUP_CHUNK_SIZE)),
+					isNull(asNeededIntakeEvents.id)
+				)
+			);
+		doseRows.push(...chunkRows.map((row) => row.doseRow));
 	}
+	return new Map(collapseToEffectiveDoseRows(doseRows).map((row) => [canonicalizeDoseId(row.doseId), row]));
+}
 
-	if (input.from) {
-		filters.push(
-			or(
-				and(isNotNull(asNeededIntakeEvents.id), gte(asNeededIntakeEvents.occurredAt, input.from)),
-				and(isNull(asNeededIntakeEvents.id), gte(intakeJournal.scheduledFor, input.from))
-			)!
-		);
-	}
+type HistoryRow = Awaited<ReturnType<typeof selectHistoryRows>>[number];
 
-	if (input.to) {
-		filters.push(
-			or(
-				and(isNotNull(asNeededIntakeEvents.id), lte(asNeededIntakeEvents.occurredAt, input.to)),
-				and(isNull(asNeededIntakeEvents.id), lte(intakeJournal.scheduledFor, input.to))
-			)!
-		);
-	}
-
-	const rows = await db
+/** The scheduled-dose history query in history order; `extraFilters` and `rowLimit` narrow the read. */
+async function selectHistoryRows(
+	userId: number,
+	filters: SQL[],
+	options: { rowLimit?: number; extraFilters?: SQL[] } = {}
+) {
+	const query = db
 		.select({
 			id: intakeJournal.id,
 			doseTrackingId: intakeJournal.doseTrackingId,
@@ -430,20 +468,143 @@ export async function listIntakeJournalEntriesForUser(input: {
 			asNeededIntakeEvents,
 			and(
 				eq(asNeededIntakeEvents.doseTrackingId, doseTracking.id),
-				eq(asNeededIntakeEvents.userId, input.userId),
+				eq(asNeededIntakeEvents.userId, userId),
 				eq(asNeededIntakeEvents.medicationId, intakeJournal.medicationId)
 			)
 		)
 		.innerJoin(medications, eq(medications.id, intakeJournal.medicationId))
-		.where(and(...filters, eq(doseTracking.userId, input.userId), eq(medications.userId, input.userId)))
+		.where(
+			and(...filters, ...(options.extraFilters ?? []), eq(doseTracking.userId, userId), eq(medications.userId, userId))
+		)
 		.orderBy(
 			desc(sql`coalesce(${asNeededIntakeEvents.occurredAt}, ${intakeJournal.scheduledFor})`),
-			desc(intakeJournal.updatedAt)
-		)
-		.limit(input.limit ?? 100);
+			desc(intakeJournal.updatedAt),
+			desc(intakeJournal.id)
+		);
+	return options.rowLimit === undefined ? query : query.limit(options.rowLimit);
+}
 
-	return rows.map((row) => {
-		const isAsNeeded = row.eventId !== null && row.eventOccurredAt !== null;
+/**
+ * The other entries of the scheduled doses in `windowRows`: a dose stored under a legacy and a canonical ID can
+ * have one entry inside the window and its sibling outside, and the dose must be read whole to be listed once.
+ */
+async function selectSiblingHistoryRows(
+	userId: number,
+	filters: SQL[],
+	windowRows: HistoryRow[]
+): Promise<HistoryRow[]> {
+	const knownIds = new Set(windowRows.map((row) => row.id));
+	const lookupForms = [
+		...new Set(
+			windowRows.filter((row) => !isAsNeededHistoryRow(row)).flatMap((row) => getDoseIdLookupForms(row.doseId))
+		),
+	];
+	const siblingRows: HistoryRow[] = [];
+	for (let index = 0; index < lookupForms.length; index += DOSE_LOOKUP_CHUNK_SIZE) {
+		const chunkRows = await selectHistoryRows(userId, filters, {
+			extraFilters: [
+				inArray(doseTracking.doseId, lookupForms.slice(index, index + DOSE_LOOKUP_CHUNK_SIZE)),
+				isNull(asNeededIntakeEvents.id),
+			],
+		});
+		siblingRows.push(...chunkRows.filter((row) => !knownIds.has(row.id)));
+	}
+	return siblingRows;
+}
+
+/** One entry per logical dose, in history order. As-needed entries and doses without siblings pass through. */
+async function collapseHistoryRows(userId: number, rows: HistoryRow[]): Promise<HistoryRow[]> {
+	const effectiveDoseRowByCanonicalDoseId = await loadEffectiveDoseRows(
+		userId,
+		rows.filter((row) => !isAsNeededHistoryRow(row)).map((row) => row.doseId)
+	);
+	const rowsByDose = new Map<string, HistoryRow[]>();
+	for (const row of rows) {
+		const doseKey = isAsNeededHistoryRow(row) ? `as-needed-journal:${row.id}` : canonicalizeDoseId(row.doseId);
+		rowsByDose.set(doseKey, [...(rowsByDose.get(doseKey) ?? []), row]);
+	}
+	const doseRows: HistoryRow[] = [];
+	for (const [doseKey, siblings] of rowsByDose) {
+		const effectiveDoseRow = effectiveDoseRowByCanonicalDoseId.get(doseKey);
+		if (!effectiveDoseRow) {
+			doseRows.push(siblings[0]);
+			continue;
+		}
+		// Same policy as the schedule migration: the effective row's entry, else the most recently updated one.
+		const entryRow =
+			siblings.find((row) => row.doseTrackingId === effectiveDoseRow.id) ??
+			siblings.reduce((newest, row) =>
+				row.updatedAt.getTime() > newest.updatedAt.getTime() ||
+				(row.updatedAt.getTime() === newest.updatedAt.getTime() && row.id > newest.id)
+					? row
+					: newest
+			);
+		doseRows.push({
+			...entryRow,
+			doseTrackingId: effectiveDoseRow.id,
+			doseId: effectiveDoseRow.doseId,
+			takenAt: effectiveDoseRow.takenAt,
+			markedBy: effectiveDoseRow.markedBy,
+			takenSource: effectiveDoseRow.takenSource,
+			dismissed: effectiveDoseRow.dismissed,
+		});
+	}
+
+	doseRows.sort(compareHistoryRows);
+	return doseRows;
+}
+
+export async function listIntakeJournalEntriesForUser(input: {
+	userId: number;
+	medicationId?: number;
+	from?: Date;
+	to?: Date;
+	limit?: number;
+}): Promise<IntakeJournalHistoryEntry[]> {
+	const filters: SQL[] = [eq(intakeJournal.userId, input.userId)];
+
+	if (typeof input.medicationId === "number") {
+		filters.push(eq(intakeJournal.medicationId, input.medicationId));
+	}
+
+	if (input.from) {
+		filters.push(
+			or(
+				and(isNotNull(asNeededIntakeEvents.id), gte(asNeededIntakeEvents.occurredAt, input.from)),
+				and(isNull(asNeededIntakeEvents.id), gte(intakeJournal.scheduledFor, input.from))
+			)!
+		);
+	}
+
+	if (input.to) {
+		filters.push(
+			or(
+				and(isNotNull(asNeededIntakeEvents.id), lte(asNeededIntakeEvents.occurredAt, input.to)),
+				and(isNull(asNeededIntakeEvents.id), lte(intakeJournal.scheduledFor, input.to))
+			)!
+		);
+	}
+
+	const limit = input.limit ?? 100;
+
+	// The read stays bounded: a window of rows is read in history order and completed with the siblings of its
+	// doses. Entries outside the window sort after its last row, so they only matter when a completed dose is
+	// represented by an entry that sorts below that row. Then the window grows until the limit is safe.
+	let windowSize = limit * 2;
+	let doseRows: HistoryRow[];
+	for (;;) {
+		const windowRows = await selectHistoryRows(input.userId, filters, { rowLimit: windowSize });
+		const isWholeHistory = windowRows.length < windowSize;
+		const siblingRows = isWholeHistory ? [] : await selectSiblingHistoryRows(input.userId, filters, windowRows);
+		doseRows = await collapseHistoryRows(input.userId, [...windowRows, ...siblingRows]);
+		const lastWindowRow = windowRows.at(-1);
+		const limitRow = doseRows[limit - 1];
+		if (isWholeHistory || !lastWindowRow || (limitRow && compareHistoryRows(limitRow, lastWindowRow) <= 0)) break;
+		windowSize *= 2;
+	}
+
+	return doseRows.slice(0, limit).map((row) => {
+		const isAsNeeded = isAsNeededHistoryRow(row);
 		let status: IntakeJournalHistoryEntry["status"];
 		let takenAt: Date;
 		let takenSource: IntakeJournalHistoryEntry["takenSource"];

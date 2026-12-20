@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MedDetailModal } from "../../components/MedDetailModal";
+import type { MedicationLoadResult } from "../../hooks/useMedications";
 import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication, RefillEntry, StockThresholds } from "../../types";
 import * as utils from "../../utils";
@@ -69,6 +70,7 @@ const defaultProps = {
 	onClose: vi.fn(),
 	onOpenImageLightbox: vi.fn(),
 	onCloseImageLightbox: vi.fn(),
+	onRetryRefresh: vi.fn(async (): Promise<MedicationLoadResult> => "applied"),
 	onOpenRefillModal: vi.fn(),
 	onCloseRefillModal: vi.fn(),
 	onOpenEditStockModal: vi.fn(),
@@ -656,6 +658,264 @@ describe("MedDetailModal actions", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: /editStock\.buttonLabel/i }));
 		expect(onOpenEditStockModal).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows no refresh notice and keeps the stock openers enabled while the stock is current", () => {
+		render(<MedDetailModal {...defaultProps} />);
+
+		expect(screen.queryByText("refill.stockRefreshFailed.title")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeEnabled();
+	});
+
+	it("shows the refresh notice, disables both stock openers and retries the refresh", async () => {
+		let finishRetry: () => void = () => {};
+		const onRetryRefresh = vi.fn(
+			() =>
+				new Promise<MedicationLoadResult>((resolve) => {
+					finishRetry = () => resolve("failed");
+				})
+		);
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.title");
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.message");
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeDisabled();
+
+		fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole("button", { name: "common.retry" })).toHaveAttribute("aria-disabled", "true");
+
+		await act(async () => finishRetry());
+		expect(screen.getByRole("button", { name: "common.retry" })).toHaveAttribute("aria-disabled", "false");
+	});
+
+	it("keeps the Retry button focused and ignores repeated activation while a retry is pending", async () => {
+		let finishRetry: () => void = () => {};
+		const onRetryRefresh = vi.fn(
+			() =>
+				new Promise<MedicationLoadResult>((resolve) => {
+					finishRetry = () => resolve("failed");
+				})
+		);
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+
+		// The dialog moves its own focus to the detail container on mount; let that settle first.
+		await act(async () => {
+			await new Promise((resolve) => window.requestAnimationFrame(resolve));
+		});
+		const retry = screen.getByRole("button", { name: "common.retry" });
+		retry.focus();
+		fireEvent.click(retry);
+		fireEvent.click(retry);
+
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+		expect(retry).toHaveFocus();
+		expect(retry).not.toBeDisabled();
+
+		await act(async () => finishRetry());
+		expect(retry).toHaveFocus();
+	});
+
+	it("shows the refresh notice message and its retry action on separate lines", () => {
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+
+		const message = screen.getByText("refill.stockRefreshFailed.message");
+		const retry = screen.getByRole("button", { name: "common.retry" });
+
+		expect(message).not.toContainElement(retry);
+		expect(message.parentElement).toContainElement(retry);
+	});
+
+	it("marks the blocked stock correction opener as disabled with its disabled style hook", () => {
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+
+		const stockCorrection = screen.getByRole("button", { name: /editStock\.buttonLabel/i });
+
+		expect(stockCorrection).toBeDisabled();
+		expect(stockCorrection).toHaveAttribute("data-disabled", "true");
+		expect(stockCorrection.className).toContain("icon-stock-correction");
+	});
+
+	it("disables the edit entry while the stock is outdated, because the form would save the old stock fields", () => {
+		const onOpenMedicationEdit = vi.fn();
+		const { rerender } = render(
+			<MedDetailModal {...defaultProps} onOpenMedicationEdit={onOpenMedicationEdit} refreshFailed={true} />
+		);
+
+		const edit = screen.getByRole("button", { name: "common.edit" });
+		expect(edit).toBeDisabled();
+		fireEvent.click(edit);
+		expect(onOpenMedicationEdit).not.toHaveBeenCalled();
+
+		rerender(<MedDetailModal {...defaultProps} onOpenMedicationEdit={onOpenMedicationEdit} refreshFailed={false} />);
+		expect(screen.getByRole("button", { name: "common.edit" })).toBeEnabled();
+	});
+
+	it("keeps an open refill dialog but disables its submit while the stock is outdated", () => {
+		const onSubmitRefill = vi.fn();
+		const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				showRefillModal={true}
+				refillPacks={1}
+				onRetryRefresh={onRetryRefresh}
+				onSubmitRefill={onSubmitRefill}
+				refreshFailed={true}
+			/>
+		);
+
+		const dialog = screen.getByRole("dialog", { name: /refill\.title/i });
+		const submit = within(dialog).getByRole("button", { name: "refill.button" });
+		expect(submit).toBeDisabled();
+		expect(within(dialog).getByText("refill.stockRefreshFailed.message")).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "common.retry" }));
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+		fireEvent.click(submit);
+		expect(onSubmitRefill).not.toHaveBeenCalled();
+	});
+
+	it("keeps an open stock correction dialog but disables its submit while the stock is outdated", () => {
+		const onSubmitStockCorrection = vi.fn();
+		const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				showEditStockModal={true}
+				onRetryRefresh={onRetryRefresh}
+				onSubmitStockCorrection={onSubmitStockCorrection}
+				refreshFailed={true}
+			/>
+		);
+
+		const submit = screen.getByRole("button", { name: "editStock.save" });
+		expect(submit).toBeDisabled();
+		fireEvent.click(submit);
+		expect(onSubmitStockCorrection).not.toHaveBeenCalled();
+		// The notice behind the dialog is out of reach, so the dialog carries its own retry.
+		const dialog = submit.closest<HTMLElement>('[role="dialog"]');
+		expect(dialog).not.toBeNull();
+		fireEvent.click(within(dialog as HTMLElement).getByRole("button", { name: "common.retry" }));
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+	});
+
+	describe("focus after a successful retry", () => {
+		const getFocusScope = () => document.querySelector<HTMLElement>('[class*="med-detail-focus-scope"]');
+		// The dialog and its focus trap move focus on mount; let that settle before a test moves focus itself.
+		const settleInitialFocus = () =>
+			act(async () => {
+				await new Promise((resolve) => window.setTimeout(resolve, 100));
+			});
+
+		it("moves focus to the detail dialog when the retry button owned it", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+			// The parent clears the failure and the notice goes away together with the focused button.
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(getFocusScope()).not.toBeNull();
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("leaves focus alone while an applied retry has not removed the notice yet", async () => {
+			render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+
+			// refreshFailed stays set, e.g. because a newer load is still waiting.
+			expect(screen.getByRole("button", { name: "common.retry" })).toBeInTheDocument();
+			expect(document.activeElement).not.toBe(getFocusScope());
+		});
+
+		it("restores focus when another load removed the notice while a failed retry held the focus", async () => {
+			const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
+			const { rerender } = render(
+				<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />
+			);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+			// A background reload heals the state although this retry itself failed.
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} onRetryRefresh={onRetryRefresh} />);
+
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("restores focus when a background reload removed the notice while the retry button only had focus", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+
+			screen.getByRole("button", { name: "common.retry" }).focus();
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("does not move focus when the notice is removed while the retry button never had it", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+			const close = screen.getAllByRole("button", { name: "common.close" })[0];
+			close.focus();
+
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(document.activeElement).toBe(close);
+		});
+
+		it("does not steal focus that moved to another control meanwhile", async () => {
+			let finishRetry: () => void = () => {};
+			const onRetryRefresh = vi.fn(
+				() =>
+					new Promise<MedicationLoadResult>((resolve) => {
+						finishRetry = () => resolve("applied");
+					})
+			);
+			const { rerender } = render(
+				<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />
+			);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			fireEvent.click(retry);
+			const close = screen.getAllByRole("button", { name: "common.close" })[0];
+			close.focus();
+			await act(async () => finishRetry());
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} onRetryRefresh={onRetryRefresh} />);
+
+			expect(document.activeElement).toBe(close);
+		});
+
+		it("leaves focus alone when the retry did not apply fresh data", async () => {
+			const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
+			render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+
+			expect(document.activeElement).not.toBe(getFocusScope());
+		});
 	});
 
 	it("disables both stock openers while a refill is saving", () => {

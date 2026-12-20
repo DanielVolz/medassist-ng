@@ -61,6 +61,8 @@
 	flex-direction: column;
 	gap: 0.5rem;
 	overflow: hidden;
+	/* Programmatic focus target after the stale-data retry; not a control of its own. */
+	outline: none;
 }
 
 .form input,

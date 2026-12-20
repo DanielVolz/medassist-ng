@@ -274,6 +274,7 @@ export function MedicationsPage() {
 		coverageByMed,
 		settings,
 		recordAsNeededIntake,
+		refreshFailed,
 	} = useAppContext();
 
 	// Use the medication form hook
@@ -304,6 +305,13 @@ export function MedicationsPage() {
 		resetForm,
 		startEdit,
 	} = useMedicationForm();
+
+	// While the last medication reload failed, the list may hold outdated stock. An existing medication's form is
+	// built from it and saves its stock fields too, so the entries into the edit form and saving it wait for a
+	// successful refresh. A new medication does not depend on that list.
+	const saveBlocked = refreshFailed && editingId !== null;
+	const refreshFailedRef = useRef(refreshFailed);
+	refreshFailedRef.current = refreshFailed;
 
 	// Warn user about unsaved changes when navigating away
 	useUnsavedChangesWarning(formChanged);
@@ -461,8 +469,9 @@ export function MedicationsPage() {
 	const [pendingImagePreview, setPendingImagePreview] = useState<string | null>(null);
 	// Track if close was confirmed programmatically (to avoid double confirmation)
 	const closeConfirmedRef = useRef(false);
-	// Pending action to execute after user confirms "Leave" in unsaved changes modal
-	const pendingActionRef = useRef<(() => void) | null>(null);
+	// Pending action to execute after user confirms "Leave" in unsaved changes modal. An action that opens an
+	// existing medication for editing needs fresh data when it runs, not when it was queued.
+	const pendingActionRef = useRef<{ run: () => void; needsFreshData?: boolean } | null>(null);
 	// Confirmation modal for unsaved changes
 	const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
 	const [unsavedConfirmSource, setUnsavedConfirmSource] = useState<"mobile-edit" | "desktop-form" | null>(null);
@@ -1099,6 +1108,14 @@ export function MedicationsPage() {
 
 	// Handle confirmed close (user clicked "Leave" in confirmation modal)
 	function handleConfirmClose() {
+		// The reload failed while the confirmation was open: opening the medication now would start the form from an
+		// outdated stock. Cancel through the regular path (it also removes the confirmation's history entry), as if
+		// the user had stayed. The disabled edit button that queued the action must not get the focus back.
+		if (pendingActionRef.current?.needsFreshData && refreshFailedRef.current) {
+			unsavedConfirmTriggerRef.current = null;
+			cancelUnsavedConfirm();
+			return;
+		}
 		const source = unsavedConfirmSource;
 		unsavedConfirmWasCancelledRef.current = false;
 		const pendingAction = pendingActionRef.current;
@@ -1113,7 +1130,7 @@ export function MedicationsPage() {
 			resetForm();
 			resetMedicationEnrichment();
 			setReadOnlyView(false);
-			pendingAction();
+			pendingAction.run();
 		} else if (source === "mobile-edit" && showEditModal) {
 			clearMedicationLinkParams();
 			setShowEditModal(false);
@@ -1313,7 +1330,7 @@ export function MedicationsPage() {
 	// Save medication
 	async function saveMedication(e: React.FormEvent) {
 		e.preventDefault();
-		if (readOnlyView) return;
+		if (readOnlyView || saveBlocked) return;
 		if (getMedicationFormIssues(form, t).hasErrors) {
 			setShowNameValidation(true);
 			// Move focus to the first visible error for keyboard and
@@ -1549,18 +1566,26 @@ export function MedicationsPage() {
 		[meds]
 	);
 
+	// The queued edit runs later, so it reads the current values through refs instead of its captured ones.
+	const getLatestMedicationRef = useRef(getLatestMedication);
+	getLatestMedicationRef.current = getLatestMedication;
+
 	function handleEditClick(med: Medication, trigger: HTMLElement) {
 		const returnTarget = trigger.closest<HTMLElement>("[data-medication-id]") ?? trigger;
 		const latestMedication = getLatestMedication(med);
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = returnTarget;
-				setShowNameValidation(false);
-				setReadOnlyView(false);
-				resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
-				startEdit(latestMedication, openEditModal);
-				setViewMode("form");
-				scrollToTopForDesktopEdit();
+			pendingActionRef.current = {
+				needsFreshData: true,
+				run: () => {
+					const medicationNow = getLatestMedicationRef.current(med);
+					editorReturnFocusRef.current = returnTarget;
+					setShowNameValidation(false);
+					setReadOnlyView(false);
+					resetMedicationEnrichment(medicationNow.name || medicationNow.genericName || "");
+					startEdit(medicationNow, openEditModal);
+					setViewMode("form");
+					scrollToTopForDesktopEdit();
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;
@@ -1579,14 +1604,16 @@ export function MedicationsPage() {
 		const returnTarget = trigger.closest<HTMLElement>("[data-medication-id]") ?? trigger;
 		const latestMedication = getLatestMedication(med);
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = returnTarget;
-				setShowNameValidation(false);
-				setReadOnlyView(true);
-				resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
-				startEdit(latestMedication, openEditModal);
-				setViewMode("form");
-				scrollToTopForDesktopEdit();
+			pendingActionRef.current = {
+				run: () => {
+					editorReturnFocusRef.current = returnTarget;
+					setShowNameValidation(false);
+					setReadOnlyView(true);
+					resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
+					startEdit(latestMedication, openEditModal);
+					setViewMode("form");
+					scrollToTopForDesktopEdit();
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;
@@ -1603,17 +1630,19 @@ export function MedicationsPage() {
 
 	function handleNewEntryClick(trigger: HTMLElement) {
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = trigger;
-				resetForm();
-				resetMedicationEnrichment();
-				setShowNameValidation(false);
-				setReadOnlyView(false);
-				if (window.innerWidth <= 768) {
-					openEditModal();
-				} else {
-					setViewMode("form");
-				}
+			pendingActionRef.current = {
+				run: () => {
+					editorReturnFocusRef.current = trigger;
+					resetForm();
+					resetMedicationEnrichment();
+					setShowNameValidation(false);
+					setReadOnlyView(false);
+					if (window.innerWidth <= 768) {
+						openEditModal();
+					} else {
+						setViewMode("form");
+					}
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;
@@ -1652,6 +1681,8 @@ export function MedicationsPage() {
 			processedMedicationLinkRef.current = null;
 			return;
 		}
+		// An edit link waits for fresh data; the app-wide notice offers the retry that lets it proceed.
+		if (linkMode === "edit" && refreshFailed) return;
 		const linkKey = `${linkMode}:${linkedMedId}`;
 		if (processedMedicationLinkRef.current === linkKey) return;
 		const parsedMedId = Number.parseInt(linkedMedId, 10);
@@ -1676,7 +1707,7 @@ export function MedicationsPage() {
 		nextParams.delete("editMedId");
 		nextParams.delete("viewMedId");
 		setSearchParams(nextParams, { replace: true });
-	}, [allMeds, getMedicationLinkState, meds, openEditModal, searchParams, setSearchParams, startEdit]);
+	}, [allMeds, getMedicationLinkState, meds, openEditModal, refreshFailed, searchParams, setSearchParams, startEdit]);
 
 	const selectedMedication = useMemo(() => {
 		if (!editingId) return null;
@@ -1707,6 +1738,7 @@ export function MedicationsPage() {
 					setShowReportModal(true);
 				}}
 				onEdit={handleEditClick}
+				editDisabled={refreshFailed}
 				onRecordNow={setRecordNowMedication}
 				onView={handleViewClick}
 				onMarkObsolete={requestMarkObsolete}
@@ -1802,7 +1834,7 @@ export function MedicationsPage() {
 						{!readOnlyView && (
 							<AppButton
 								type="submit"
-								disabled={saving || (!formChanged && (formSaved || !!editingId))}
+								disabled={saving || saveBlocked || (!formChanged && (formSaved || !!editingId))}
 								tone={formIssues.hasErrors ? "warning" : "primary"}
 							>
 								{formSaved && !formChanged ? t("common.saved") : t("common.save")}
@@ -2601,6 +2633,8 @@ export function MedicationsPage() {
 						onMedicationEnrichmentPackageApply={handleMedicationEnrichmentPackageApply}
 						fieldErrors={fieldErrors}
 						saving={saving}
+						saveBlocked={saveBlocked}
+						onRetryRefresh={() => loadMeds({ silent: true })}
 						formSaved={formSaved}
 						formChanged={formChanged}
 						hasValidationErrors={hasValidationErrors}

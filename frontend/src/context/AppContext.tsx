@@ -6,7 +6,7 @@ import { useAsNeededIntakes } from "../hooks/useAsNeededIntakes";
 import { useCollapsedDays } from "../hooks/useCollapsedDays";
 import { useDoses } from "../hooks/useDoses";
 import { useIntakeJournal } from "../hooks/useIntakeJournal";
-import { useMedications } from "../hooks/useMedications";
+import { type LoadMedications, useMedications } from "../hooks/useMedications";
 import { useRefill } from "../hooks/useRefill";
 import { useSettings } from "../hooks/useSettings";
 import { useShare } from "../hooks/useShare";
@@ -36,10 +36,12 @@ export interface AppContextValue {
 	meds: Medication[];
 	setMeds: React.Dispatch<React.SetStateAction<Medication[]>>;
 	loading: boolean;
+	refreshFailed: boolean;
 	saving: boolean;
 	setSaving: React.Dispatch<React.SetStateAction<boolean>>;
 	uploadingImage: boolean;
-	loadMeds: (options?: { silent?: boolean }) => Promise<void>;
+	loadMeds: LoadMedications;
+	captureReload: () => LoadMedications;
 	deleteMed: (id: number, editingId: number | null, resetForm: () => void) => Promise<void>;
 	uploadMedImage: (medId: number, file: File) => Promise<void>;
 	deleteMedImage: (medId: number) => Promise<void>;
@@ -160,16 +162,8 @@ export interface AppContextValue {
 	editStockSaving: boolean;
 	editStockMedication: Medication | null;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (
-		medId: number,
-		loadMeds: (options?: { silent?: boolean }) => Promise<void>,
-		usePrescription?: boolean
-	) => Promise<void>;
-	submitStockCorrection: (
-		medId: number,
-		selectedMed: Medication,
-		loadMeds: (options?: { silent?: boolean }) => Promise<void>
-	) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: LoadMedications, usePrescription?: boolean) => Promise<void>;
+	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: LoadMedications) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;
@@ -272,7 +266,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 	const intakeJournal = useIntakeJournal();
 	const collapsed = useCollapsedDays(user?.id);
 	const share = useShare();
-	const refill = useRefill();
+	const refill = useRefill({ refreshFailed: medications.refreshFailed });
 	const handleImportComplete = useCallback(() => {
 		medications.loadMeds();
 		settingsHook.loadSettings();

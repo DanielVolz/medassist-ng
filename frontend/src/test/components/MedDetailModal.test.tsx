@@ -813,6 +813,45 @@ describe("MedDetailModal actions", () => {
 			expect(document.activeElement).not.toBe(getFocusScope());
 		});
 
+		it("restores focus when another load removed the notice while a failed retry held the focus", async () => {
+			const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
+			const { rerender } = render(
+				<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />
+			);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+			// A background reload heals the state although this retry itself failed.
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} onRetryRefresh={onRetryRefresh} />);
+
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("restores focus when a background reload removed the notice while the retry button only had focus", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+
+			screen.getByRole("button", { name: "common.retry" }).focus();
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("does not move focus when the notice is removed while the retry button never had it", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+			const close = screen.getAllByRole("button", { name: "common.close" })[0];
+			close.focus();
+
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(document.activeElement).toBe(close);
+		});
+
 		it("does not steal focus that moved to another control meanwhile", async () => {
 			let finishRetry: () => void = () => {};
 			const onRetryRefresh = vi.fn(

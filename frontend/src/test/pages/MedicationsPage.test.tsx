@@ -685,6 +685,54 @@ describe("MedicationsPage with items", () => {
 			await waitFor(() => expect(startEdit).toHaveBeenCalledTimes(1));
 		});
 
+		it("does not open a medication from a queued edit when the reload failed while the unsaved-changes confirmation was open", async () => {
+			const startEdit = vi.fn();
+			const resetForm = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			mockFormHookValue = createMockFormHook({ formChanged: true, startEdit, resetForm });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+			expect(screen.getByTestId("confirm-modal")).toBeInTheDocument();
+
+			// The reload fails while the confirmation is open.
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			rerenderPage();
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+
+			expect(startEdit).not.toHaveBeenCalled();
+			expect(resetForm).not.toHaveBeenCalled();
+			expect(screen.queryByTestId("confirm-modal")).not.toBeInTheDocument();
+
+			// After the recovery the same flow works again.
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			rerenderPage();
+			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+			await waitFor(() => expect(startEdit).toHaveBeenCalledTimes(1));
+		});
+
+		it("starts a queued edit from the lists as they are when the confirmation is accepted", async () => {
+			const startEdit = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds });
+			mockFormHookValue = createMockFormHook({ formChanged: true, startEdit });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+
+			const refreshedMedication = { ...mockMeds[0], takenBy: ["Refreshed"] };
+			mockContextValue = createMockContext({ meds: [refreshedMedication] });
+			rerenderPage();
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+
+			await waitFor(() =>
+				expect(startEdit).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 1, takenBy: ["Refreshed"] }),
+					expect.any(Function)
+				)
+			);
+		});
+
 		it("keeps an open edit form but disables and ignores saving until the refresh succeeded", () => {
 			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
 			mockFormHookValue = createMockFormHook({ editingId: 1, formChanged: true });

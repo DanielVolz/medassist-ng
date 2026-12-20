@@ -6,7 +6,8 @@ import { AppButton } from "../ui/primitives/AppButton";
 
 interface StockRefreshFailedNoticeProps {
 	onRetry: () => Promise<MedicationLoadResult>;
-	// Where focus goes when a successful retry removed the notice together with the focused Retry button.
+	// Where focus goes when a load (this retry or any other) removed the notice together with the focused Retry
+	// button.
 	// Without a target the browser keeps its own sequential focus starting point.
 	focusTargetRef?: RefObject<HTMLElement | null>;
 }
@@ -14,15 +15,16 @@ interface StockRefreshFailedNoticeProps {
 export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefreshFailedNoticeProps) {
 	const { t } = useTranslation();
 	const [retrying, setRetrying] = useState(false);
-	// A retry can apply data while the failure state stays set (a newer load is still waiting), and then this
-	// notice stays. Focus is only reclaimed when the notice is actually removed after an applied retry, so it is
-	// never pulled out of the dialog that is active while the notice is still shown.
-	const restoreFocusOnRemovalRef = useRef(false);
+	// Whether the Retry button holds the user's focus, independent of what any load ended with: the notice can be
+	// removed by this retry or by any other load (a background reload, a later retry). A blur to another element
+	// ends the ownership; a blur to nothing (the button turned disabled while retrying) keeps it.
+	const retryOwnsFocusRef = useRef(false);
 
 	useEffect(
 		() => () => {
-			if (!restoreFocusOnRemovalRef.current) return;
-			// Only reclaim focus that the removed button left behind, never from another control or dialog.
+			if (!retryOwnsFocusRef.current) return;
+			// The notice is only reached here when it is removed. Reclaim focus that the removed button left
+			// behind, never from another control or dialog.
 			const active = document.activeElement;
 			if (active === null || active === document.body) focusTargetRef?.current?.focus();
 		},
@@ -30,11 +32,10 @@ export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefre
 	);
 
 	const retry = async () => {
-		restoreFocusOnRemovalRef.current = false;
+		retryOwnsFocusRef.current = true;
 		setRetrying(true);
 		try {
-			const result = await onRetry();
-			restoreFocusOnRemovalRef.current = result === "applied";
+			await onRetry();
 		} finally {
 			setRetrying(false);
 		}
@@ -42,7 +43,16 @@ export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefre
 
 	return (
 		<Alert mb="md" color="yellow" variant="light" role="alert" title={t("refill.stockRefreshFailed.title")}>
-			<Stack gap="xs" align="flex-start">
+			<Stack
+				gap="xs"
+				align="flex-start"
+				onFocus={() => {
+					retryOwnsFocusRef.current = true;
+				}}
+				onBlur={(event) => {
+					if (event.relatedTarget !== null) retryOwnsFocusRef.current = false;
+				}}
+			>
 				<span>{t("refill.stockRefreshFailed.message")}</span>
 				<AppButton type="button" tone="secondary" size="xs" onClick={retry} disabled={retrying}>
 					{t("common.retry")}

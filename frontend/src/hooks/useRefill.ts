@@ -25,6 +25,8 @@ import { useModalHistory } from "./useModalHistory";
 // definite failure.
 const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 599;
 
+type RefillErrorKey = "refill.errors.unknown" | "refill.errors.conflict" | "refill.errors.failed";
+
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -86,7 +88,10 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	const [refillLoose, setRefillLooseValue] = useState(0);
 	const [usePrescriptionRefill, setUsePrescriptionRefillValue] = useState(false);
 	const [refillSaving, setRefillSaving] = useState(false);
-	const [refillError, setRefillError] = useState<string | null>(null);
+	// The failure is stored as a translation key, so the text follows a language change and can be forwarded to the
+	// global feedback in the current language.
+	const [refillErrorKey, setRefillErrorKey] = useState<RefillErrorKey | null>(null);
+	const refillError = refillErrorKey === null ? null : t(refillErrorKey);
 	const [refillHistory, setRefillHistory] = useState<RefillEntry[]>([]);
 	const [refillHistoryExpanded, setRefillHistoryExpanded] = useState(false);
 	// A stock mutation (refill or correction) holds the one shared lock from sending until the request has
@@ -111,11 +116,11 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 
 	// Editing the form invalidates a previously reported failure.
 	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback((value) => {
-		setRefillError(null);
+		setRefillErrorKey(null);
 		setRefillPacksValue(value);
 	}, []);
 	const setRefillLoose: UseRefillReturn["setRefillLoose"] = useCallback((value) => {
-		setRefillError(null);
+		setRefillErrorKey(null);
 		setRefillLooseValue(value);
 	}, []);
 	// Automatic limiting to the remaining prescription refills is not a user edit, so it must keep a
@@ -124,7 +129,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		setRefillPacksValue(value);
 	}, []);
 	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback((value) => {
-		setRefillError(null);
+		setRefillErrorKey(null);
 		setUsePrescriptionRefillValue(value);
 	}, []);
 
@@ -132,7 +137,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		setRefillPacksValue(1);
 		setRefillLooseValue(0);
 		setUsePrescriptionRefillValue(false);
-		setRefillError(null);
+		setRefillErrorKey(null);
 	}, []);
 
 	// Identity switch or logout: the new identity must never be blocked by, or receive the result of, a request
@@ -172,7 +177,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 
 	const dismissRefillModal = useCallback(() => {
 		setShowRefillModal(false);
-		setRefillError(null);
+		setRefillErrorKey(null);
 	}, []);
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
 	const dismissEditStockModal = useCallback(() => {
@@ -190,11 +195,11 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		previousRefreshFailedRef.current = refreshFailed;
 		if (!recovered) return;
 		if (showRefillModalRef.current) {
-			if (refillError === t("refill.errors.unknown")) showFeedback({ message: refillError, tone: "error" });
+			if (refillErrorKey === "refill.errors.unknown") showFeedback({ message: t(refillErrorKey), tone: "error" });
 			closeRefillModal();
 		}
 		if (showEditStockModalRef.current) closeEditStockModal();
-	}, [refreshFailed, refillError, closeRefillModal, closeEditStockModal, showFeedback, t]);
+	}, [refreshFailed, refillErrorKey, closeRefillModal, closeEditStockModal, showFeedback, t]);
 
 	// Submit a refill
 	const submitRefill = useCallback(
@@ -209,15 +214,15 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 			const isDialogLive = () => ownsLock() && showRefillModalRef.current;
 			// A live dialog shows the failure inline because it covers the global feedback stack. A dismissed
 			// dialog has no place to show it, so the global feedback does.
-			const reportFailure = (message: string) => {
+			const reportFailure = (errorKey: RefillErrorKey) => {
 				if (isDialogLive()) {
-					setRefillError(message);
+					setRefillErrorKey(errorKey);
 					return;
 				}
-				if (ownsLock()) showFeedback({ message, tone: "error" });
+				if (ownsLock()) showFeedback({ message: t(errorKey), tone: "error" });
 			};
 			setRefillSaving(true);
-			setRefillError(null);
+			setRefillErrorKey(null);
 			try {
 				let res: Response | null = null;
 				try {
@@ -246,14 +251,14 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 					// retried. The user hears about the unknown outcome right away. The lock is still held until the
 					// silent reload has finished, so a correction can never be computed from the stock from before a
 					// refill that was stored after all. The reload says nothing about the result.
-					reportFailure(t("refill.errors.unknown"));
+					reportFailure("refill.errors.unknown");
 					await loadMeds({ silent: true });
 					return;
 				}
 				if (!res.ok) {
 					log.warn("[useRefill] refill request rejected", { medicationId: medId, status: res.status });
 					// 409 means the medication or its prescription refills changed; the user must reload.
-					reportFailure(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
+					reportFailure(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed");
 					return;
 				}
 				// Reload medications to get updated stock. The lock is held until the reload has finished, so a

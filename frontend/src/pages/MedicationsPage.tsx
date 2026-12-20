@@ -310,6 +310,8 @@ export function MedicationsPage() {
 	// built from it and saves its stock fields too, so the entries into the edit form and saving it wait for a
 	// successful refresh. A new medication does not depend on that list.
 	const saveBlocked = refreshFailed && editingId !== null;
+	const refreshFailedRef = useRef(refreshFailed);
+	refreshFailedRef.current = refreshFailed;
 
 	// Warn user about unsaved changes when navigating away
 	useUnsavedChangesWarning(formChanged);
@@ -467,8 +469,9 @@ export function MedicationsPage() {
 	const [pendingImagePreview, setPendingImagePreview] = useState<string | null>(null);
 	// Track if close was confirmed programmatically (to avoid double confirmation)
 	const closeConfirmedRef = useRef(false);
-	// Pending action to execute after user confirms "Leave" in unsaved changes modal
-	const pendingActionRef = useRef<(() => void) | null>(null);
+	// Pending action to execute after user confirms "Leave" in unsaved changes modal. An action that opens an
+	// existing medication for editing needs fresh data when it runs, not when it was queued.
+	const pendingActionRef = useRef<{ run: () => void; needsFreshData?: boolean } | null>(null);
 	// Confirmation modal for unsaved changes
 	const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
 	const [unsavedConfirmSource, setUnsavedConfirmSource] = useState<"mobile-edit" | "desktop-form" | null>(null);
@@ -1105,6 +1108,12 @@ export function MedicationsPage() {
 
 	// Handle confirmed close (user clicked "Leave" in confirmation modal)
 	function handleConfirmClose() {
+		// The reload failed while the confirmation was open: opening the medication now would start the form from an
+		// outdated stock. Keep the current form as if the user had stayed; the notice explains and offers the retry.
+		if (pendingActionRef.current?.needsFreshData && refreshFailedRef.current) {
+			handleCancelClose();
+			return;
+		}
 		const source = unsavedConfirmSource;
 		unsavedConfirmWasCancelledRef.current = false;
 		const pendingAction = pendingActionRef.current;
@@ -1119,7 +1128,7 @@ export function MedicationsPage() {
 			resetForm();
 			resetMedicationEnrichment();
 			setReadOnlyView(false);
-			pendingAction();
+			pendingAction.run();
 		} else if (source === "mobile-edit" && showEditModal) {
 			clearMedicationLinkParams();
 			setShowEditModal(false);
@@ -1555,18 +1564,26 @@ export function MedicationsPage() {
 		[meds]
 	);
 
+	// The queued edit runs later, so it reads the current values through refs instead of its captured ones.
+	const getLatestMedicationRef = useRef(getLatestMedication);
+	getLatestMedicationRef.current = getLatestMedication;
+
 	function handleEditClick(med: Medication, trigger: HTMLElement) {
 		const returnTarget = trigger.closest<HTMLElement>("[data-medication-id]") ?? trigger;
 		const latestMedication = getLatestMedication(med);
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = returnTarget;
-				setShowNameValidation(false);
-				setReadOnlyView(false);
-				resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
-				startEdit(latestMedication, openEditModal);
-				setViewMode("form");
-				scrollToTopForDesktopEdit();
+			pendingActionRef.current = {
+				needsFreshData: true,
+				run: () => {
+					const medicationNow = getLatestMedicationRef.current(med);
+					editorReturnFocusRef.current = returnTarget;
+					setShowNameValidation(false);
+					setReadOnlyView(false);
+					resetMedicationEnrichment(medicationNow.name || medicationNow.genericName || "");
+					startEdit(medicationNow, openEditModal);
+					setViewMode("form");
+					scrollToTopForDesktopEdit();
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;
@@ -1585,14 +1602,16 @@ export function MedicationsPage() {
 		const returnTarget = trigger.closest<HTMLElement>("[data-medication-id]") ?? trigger;
 		const latestMedication = getLatestMedication(med);
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = returnTarget;
-				setShowNameValidation(false);
-				setReadOnlyView(true);
-				resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
-				startEdit(latestMedication, openEditModal);
-				setViewMode("form");
-				scrollToTopForDesktopEdit();
+			pendingActionRef.current = {
+				run: () => {
+					editorReturnFocusRef.current = returnTarget;
+					setShowNameValidation(false);
+					setReadOnlyView(true);
+					resetMedicationEnrichment(latestMedication.name || latestMedication.genericName || "");
+					startEdit(latestMedication, openEditModal);
+					setViewMode("form");
+					scrollToTopForDesktopEdit();
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;
@@ -1609,17 +1628,19 @@ export function MedicationsPage() {
 
 	function handleNewEntryClick(trigger: HTMLElement) {
 		if (formChanged) {
-			pendingActionRef.current = () => {
-				editorReturnFocusRef.current = trigger;
-				resetForm();
-				resetMedicationEnrichment();
-				setShowNameValidation(false);
-				setReadOnlyView(false);
-				if (window.innerWidth <= 768) {
-					openEditModal();
-				} else {
-					setViewMode("form");
-				}
+			pendingActionRef.current = {
+				run: () => {
+					editorReturnFocusRef.current = trigger;
+					resetForm();
+					resetMedicationEnrichment();
+					setShowNameValidation(false);
+					setReadOnlyView(false);
+					if (window.innerWidth <= 768) {
+						openEditModal();
+					} else {
+						setViewMode("form");
+					}
+				},
 			};
 			requestUnsavedConfirmation(showEditModal ? "mobile-edit" : "desktop-form");
 			return;

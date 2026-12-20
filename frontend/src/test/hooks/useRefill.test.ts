@@ -26,6 +26,17 @@ vi.mock("../../context/FeedbackContext", () => ({
 
 vi.mock("../../utils/logger", () => ({ log: loggerMock }));
 
+// Translations are bare keys unless a test switches the "language" by setting a prefix.
+const i18nMock = vi.hoisted(() => ({ prefix: "" }));
+vi.mock("react-i18next", () => ({
+	useTranslation: () => ({
+		t: (key: string) => `${i18nMock.prefix}${key}`,
+		i18n: { language: "en-US", changeLanguage: vi.fn() },
+	}),
+	I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
+	initReactI18next: { type: "3rdParty", init: vi.fn() },
+}));
+
 function parseRequestBody(requestInit: RequestInit | undefined) {
 	expect(requestInit).toBeDefined();
 	expect(typeof requestInit?.body).toBe("string");
@@ -1465,6 +1476,35 @@ describe("useRefill", () => {
 			expect(result.current.refill.showRefillModal).toBe(false);
 			expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
 			expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
+		});
+
+		it("shows the refill error and its forwarded feedback in the current language after a language switch", async () => {
+			i18nMock.prefix = "";
+			try {
+				const { result, setServer, rerender } = await renderLoaded();
+				act(() => result.current.refill.openRefillModal());
+				setServer(502, () => json({}, 503));
+				await act(async () => {
+					await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+				});
+				expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+
+				// A settings load changes the language before the recovery.
+				i18nMock.prefix = "de:";
+				rerender();
+				expect(result.current.refill.refillError).toBe("de:refill.errors.unknown");
+
+				setServer(200, () => json([freshMed]));
+				await act(async () => {
+					await result.current.meds.loadMeds({ silent: true });
+				});
+
+				expect(result.current.refill.showRefillModal).toBe(false);
+				expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+				expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "de:refill.errors.unknown", tone: "error" });
+			} finally {
+				i18nMock.prefix = "";
+			}
 		});
 
 		it("sends no feedback when the recovery closes a refill dialog that holds a different or no error", async () => {

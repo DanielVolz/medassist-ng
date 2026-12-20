@@ -1,8 +1,14 @@
-import { type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
+import { canonicalizeDoseId, type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
 import { asNeededIntakeEvents, doseTracking, intakeJournal, medications } from "../db/schema.js";
-import { getDoseIdLookupForms, type ParsedDoseId, parseDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
+import {
+	collapseToEffectiveDoseRows,
+	getDoseIdLookupForms,
+	type ParsedDoseId,
+	parseDoseId,
+	pickEffectiveDoseRow,
+} from "../utils/dose-id.js";
 import { normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import type { DoseTrackingSource } from "./dose-tracking-service.js";
 
@@ -439,10 +445,48 @@ export async function listIntakeJournalEntriesForUser(input: {
 		.orderBy(
 			desc(sql`coalesce(${asNeededIntakeEvents.occurredAt}, ${intakeJournal.scheduledFor})`),
 			desc(intakeJournal.updatedAt)
-		)
-		.limit(input.limit ?? 100);
+		);
 
-	return rows.map((row) => {
+	// A legacy and a canonical row of one scheduled dose list once; the limit therefore applies after grouping.
+	const effectiveDoseRowByCanonicalDoseId = new Map(
+		collapseToEffectiveDoseRows(await db.select().from(doseTracking).where(eq(doseTracking.userId, input.userId))).map(
+			(row) => [canonicalizeDoseId(row.doseId), row]
+		)
+	);
+	const rowsByDose = new Map<string, typeof rows>();
+	for (const row of rows) {
+		const isAsNeeded = row.eventId !== null && row.eventOccurredAt !== null;
+		const doseKey = isAsNeeded ? `as-needed-journal:${row.id}` : canonicalizeDoseId(row.doseId);
+		rowsByDose.set(doseKey, [...(rowsByDose.get(doseKey) ?? []), row]);
+	}
+	const doseRows: typeof rows = [];
+	for (const [doseKey, siblings] of rowsByDose) {
+		const effectiveDoseRow = effectiveDoseRowByCanonicalDoseId.get(doseKey);
+		if (!effectiveDoseRow) {
+			doseRows.push(siblings[0]);
+			continue;
+		}
+		// Same policy as the schedule migration: the effective row's entry, else the most recently updated one.
+		const entryRow =
+			siblings.find((row) => row.doseTrackingId === effectiveDoseRow.id) ??
+			siblings.reduce((newest, row) =>
+				row.updatedAt.getTime() > newest.updatedAt.getTime() ||
+				(row.updatedAt.getTime() === newest.updatedAt.getTime() && row.id > newest.id)
+					? row
+					: newest
+			);
+		doseRows.push({
+			...entryRow,
+			doseTrackingId: effectiveDoseRow.id,
+			doseId: effectiveDoseRow.doseId,
+			takenAt: effectiveDoseRow.takenAt,
+			markedBy: effectiveDoseRow.markedBy,
+			takenSource: effectiveDoseRow.takenSource,
+			dismissed: effectiveDoseRow.dismissed,
+		});
+	}
+
+	return doseRows.slice(0, input.limit ?? 100).map((row) => {
 		const isAsNeeded = row.eventId !== null && row.eventOccurredAt !== null;
 		let status: IntakeJournalHistoryEntry["status"];
 		let takenAt: Date;

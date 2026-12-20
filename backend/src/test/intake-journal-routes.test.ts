@@ -378,8 +378,8 @@ describe("Intake journal routes", () => {
 		let ownerCookie: string;
 		let medicationId: number;
 
-		const canonicalDoseId = () => `${medicationId}-0-${Date.UTC(2026, 1, 3)}-Daniel`;
-		const legacyDoseId = () => `${medicationId}-0-${new Date(2026, 1, 3).getTime()}-Daniel`;
+		const canonicalDoseId = (day = 3) => `${medicationId}-0-${Date.UTC(2026, 1, day)}-Daniel`;
+		const legacyDoseId = (day = 3) => `${medicationId}-0-${new Date(2026, 1, day).getTime()}-Daniel`;
 
 		beforeEach(async () => {
 			// A non-UTC server time zone gives the dose a distinct legacy form.
@@ -394,15 +394,19 @@ describe("Intake journal routes", () => {
 			else process.env.TZ = originalTimezone;
 		});
 
-		async function seedRow(doseId: string, options: { note?: string; dismissed?: boolean; userId?: number } = {}) {
+		async function seedRow(
+			doseId: string,
+			options: { note?: string; dismissed?: boolean; userId?: number; day?: number } = {}
+		) {
 			const userId = options.userId ?? ownerId;
+			const day = options.day ?? 3;
 			const rowId = await seedTrackedDose({
 				userId,
 				doseId,
-				takenAt: new Date("2026-02-03T08:05:00.000Z"),
+				takenAt: new Date(Date.UTC(2026, 1, day, 8, 5)),
 				dismissed: options.dismissed,
 			});
-			const noteSeconds = Math.floor(Date.parse("2026-02-03T08:00:00.000Z") / 1000);
+			const noteSeconds = Math.floor(Date.UTC(2026, 1, day, 8) / 1000);
 			if (options.note !== undefined) {
 				await testClient.execute({
 					sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?)",
@@ -410,6 +414,22 @@ describe("Intake journal routes", () => {
 				});
 			}
 			return rowId;
+		}
+
+		async function readHistory(query = "") {
+			const response = await app.inject({
+				method: "GET",
+				url: `/intake-journal${query}`,
+				headers: { cookie: ownerCookie },
+			});
+			expect(response.statusCode, response.body).toBe(200);
+			return response.json().entries as Array<{
+				doseId: string;
+				doseTrackingId: number;
+				status: string;
+				note: string | null;
+				eventType: string;
+			}>;
 		}
 
 		async function readNote(doseId: string, cookie = ownerCookie) {
@@ -511,6 +531,84 @@ describe("Intake journal routes", () => {
 			expect(response.statusCode, response.body).toBe(200);
 			expect(await journalRows()).toEqual([]);
 			expect(await readNote(canonicalDoseId())).toBeNull();
+		});
+
+		it("lists one history entry with the note of the effective row when both rows have one", async () => {
+			const legacyRowId = await seedRow(legacyDoseId(), { note: "legacy note", dismissed: true });
+			const canonicalRowId = await seedRow(canonicalDoseId(), { note: "canonical note" });
+
+			const entries = await readHistory();
+
+			expect(entries).toEqual([
+				expect.objectContaining({
+					doseId: canonicalDoseId(),
+					doseTrackingId: canonicalRowId,
+					status: "taken",
+					note: "canonical note",
+				}),
+			]);
+			expect(entries[0].doseTrackingId).not.toBe(legacyRowId);
+		});
+
+		it("lists the state of the effective row with the note of its sibling", async () => {
+			const takenRowId = await seedRow(canonicalDoseId());
+			await seedRow(legacyDoseId(), { note: "note on the skipped row", dismissed: true });
+
+			expect(await readHistory()).toEqual([
+				expect.objectContaining({
+					doseId: canonicalDoseId(),
+					doseTrackingId: takenRowId,
+					status: "taken",
+					note: "note on the skipped row",
+				}),
+			]);
+		});
+
+		it("applies the limit after merging the rows of one dose", async () => {
+			for (const day of [3, 4, 5]) {
+				await seedRow(canonicalDoseId(day), { note: `canonical ${day}`, day });
+				await seedRow(legacyDoseId(day), { note: `legacy ${day}`, day });
+			}
+
+			const entries = await readHistory("?limit=2");
+
+			expect(entries.map((entry) => entry.note)).toEqual(["canonical 5", "canonical 4"]);
+		});
+
+		it("keeps as-needed entries next to a merged scheduled dose", async () => {
+			await seedRow(canonicalDoseId(), { note: "canonical note" });
+			await seedRow(legacyDoseId(), { note: "legacy note" });
+			await seedAsNeededEvent({
+				userId: ownerId,
+				medicationId,
+				eventId: EVENT_A,
+				occurredAt: "2026-02-04T08:00:00.000Z",
+				journalScheduledFor: "2026-02-04T08:00:00.000Z",
+			});
+
+			const entries = await readHistory("?limit=2");
+
+			expect(entries.map((entry) => [entry.eventType, entry.note])).toEqual([
+				["as_needed", "Seeded note"],
+				["scheduled", "canonical note"],
+			]);
+		});
+
+		it("never merges or lists the rows of another user with the same dose ID", async () => {
+			const otherId = await createTestUser(testClient, { username: "journal-history-other" });
+			const otherMedicationId = await seedMedication({ userId: otherId, name: "Other Med" });
+			await seedRow(canonicalDoseId(), { note: "owner note" });
+			const otherRowId = await seedTrackedDose({
+				userId: otherId,
+				doseId: legacyDoseId(),
+				takenAt: new Date("2026-02-03T08:05:00.000Z"),
+			});
+			await testClient.execute({
+				sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, mood, note, created_at, updated_at) VALUES (?, ?, ?, 1770000000, '', 'other user note', 1770000000, 1770000000)",
+				args: [otherId, otherRowId, otherMedicationId],
+			});
+
+			expect(await readHistory()).toEqual([expect.objectContaining({ note: "owner note" })]);
 		});
 
 		it("never reads or changes the entries of another user's rows with the same dose ID", async () => {

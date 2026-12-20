@@ -142,14 +142,19 @@ describe("dose ID migration on schedule change", () => {
 			await insertRow(medId, { doseId: canonicalId(medId, 24) });
 			const startBefore = await readStartJson(medId);
 			const rowsBefore = await readRows(medId);
-			// The first group moves with a plain update; deleting the duplicate pair of the second group fails.
+			// The failure may only fire once the first group has moved, so the group order of the migration cannot
+			// make this test pass without exercising a rollback of an earlier move.
 			await client.execute(
-				"CREATE TRIGGER fail_migration BEFORE DELETE ON dose_tracking BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END"
+				`CREATE TRIGGER fail_migration BEFORE DELETE ON dose_tracking
+				WHEN EXISTS (SELECT 1 FROM dose_tracking WHERE id = ${movedRowId} AND dose_id = '${canonicalId(medId, 18)}')
+				BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`
 			);
 
 			const response = await putSchedule(medId);
 
 			expect(response.statusCode).toBe(500);
+			// Drizzle wraps the SQLite error; the failing statement is the duplicate removal the trigger guards.
+			expect(response.body).toContain("Failed query: delete from");
 			expect(await readStartJson(medId)).toBe(startBefore);
 			expect(await readRows(medId)).toEqual(rowsBefore);
 			expect((await readRows(medId))[0]).toMatchObject({ id: movedRowId, doseId: canonicalId(medId, 17) });

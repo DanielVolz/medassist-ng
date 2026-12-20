@@ -1,12 +1,12 @@
 import { Alert, Stack } from "@mantine/core";
-import { type MouseEvent, type RefObject, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MedicationLoadResult } from "../hooks/useMedications";
 import { AppButton } from "../ui/primitives/AppButton";
 
 interface StockRefreshFailedNoticeProps {
 	onRetry: () => Promise<MedicationLoadResult>;
-	// Where focus goes after a successful retry removed the notice together with the focused Retry button.
+	// Where focus goes when a successful retry removed the notice together with the focused Retry button.
 	// Without a target the browser keeps its own sequential focus starting point.
 	focusTargetRef?: RefObject<HTMLElement | null>;
 }
@@ -14,18 +14,27 @@ interface StockRefreshFailedNoticeProps {
 export function StockRefreshFailedNotice({ onRetry, focusTargetRef }: StockRefreshFailedNoticeProps) {
 	const { t } = useTranslation();
 	const [retrying, setRetrying] = useState(false);
+	// A retry can apply data while the failure state stays set (a newer load is still waiting), and then this
+	// notice stays. Focus is only reclaimed when the notice is actually removed after an applied retry, so it is
+	// never pulled out of the dialog that is active while the notice is still shown.
+	const restoreFocusOnRemovalRef = useRef(false);
 
-	const retry = async (event: MouseEvent<HTMLButtonElement>) => {
-		const retryButton = event.currentTarget;
+	useEffect(
+		() => () => {
+			if (!restoreFocusOnRemovalRef.current) return;
+			// Only reclaim focus that the removed button left behind, never from another control or dialog.
+			const active = document.activeElement;
+			if (active === null || active === document.body) focusTargetRef?.current?.focus();
+		},
+		[focusTargetRef]
+	);
+
+	const retry = async () => {
+		restoreFocusOnRemovalRef.current = false;
 		setRetrying(true);
 		try {
 			const result = await onRetry();
-			if (result !== "applied") return;
-			// Only reclaim focus that the removed button left behind, never from another control or dialog.
-			const active = document.activeElement;
-			if (active === null || active === document.body || active === retryButton) {
-				focusTargetRef?.current?.focus();
-			}
+			restoreFocusOnRemovalRef.current = result === "applied";
 		} finally {
 			setRetrying(false);
 		}

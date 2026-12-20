@@ -483,7 +483,9 @@ describe("MobileEditModal", () => {
 	});
 
 	it("moves focus into the dialog after a successful retry of the stale-data notice", async () => {
-		render(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />);
+		const { rerender } = render(
+			<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />
+		);
 		// The focus trap settles its own initial focus first.
 		await act(async () => {
 			await new Promise((resolve) => window.setTimeout(resolve, 100));
@@ -494,6 +496,7 @@ describe("MobileEditModal", () => {
 		await act(async () => {
 			fireEvent.click(retry);
 		});
+		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
 
 		const form = document.querySelector("form") as HTMLFormElement;
 		expect(form).toHaveAttribute("tabindex", "-1");

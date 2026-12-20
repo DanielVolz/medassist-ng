@@ -783,6 +783,22 @@ describe("MedDetailModal actions", () => {
 			});
 
 		it("moves focus to the detail dialog when the retry button owned it", async () => {
+			const { rerender } = render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
+			await settleInitialFocus();
+
+			const retry = screen.getByRole("button", { name: "common.retry" });
+			retry.focus();
+			await act(async () => {
+				fireEvent.click(retry);
+			});
+			// The parent clears the failure and the notice goes away together with the focused button.
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} />);
+
+			expect(getFocusScope()).not.toBeNull();
+			expect(document.activeElement).toBe(getFocusScope());
+		});
+
+		it("leaves focus alone while an applied retry has not removed the notice yet", async () => {
 			render(<MedDetailModal {...defaultProps} refreshFailed={true} />);
 			await settleInitialFocus();
 
@@ -792,8 +808,9 @@ describe("MedDetailModal actions", () => {
 				fireEvent.click(retry);
 			});
 
-			expect(getFocusScope()).not.toBeNull();
-			expect(document.activeElement).toBe(getFocusScope());
+			// refreshFailed stays set, e.g. because a newer load is still waiting.
+			expect(screen.getByRole("button", { name: "common.retry" })).toBeInTheDocument();
+			expect(document.activeElement).not.toBe(getFocusScope());
 		});
 
 		it("does not steal focus that moved to another control meanwhile", async () => {
@@ -804,7 +821,9 @@ describe("MedDetailModal actions", () => {
 						finishRetry = () => resolve("applied");
 					})
 			);
-			render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+			const { rerender } = render(
+				<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />
+			);
 			await settleInitialFocus();
 
 			const retry = screen.getByRole("button", { name: "common.retry" });
@@ -813,6 +832,7 @@ describe("MedDetailModal actions", () => {
 			const close = screen.getAllByRole("button", { name: "common.close" })[0];
 			close.focus();
 			await act(async () => finishRetry());
+			rerender(<MedDetailModal {...defaultProps} refreshFailed={false} onRetryRefresh={onRetryRefresh} />);
 
 			expect(document.activeElement).toBe(close);
 		});

@@ -1446,6 +1446,49 @@ describe("useRefill", () => {
 			expect(result.current.refill.showRefillModal).toBe(true);
 		});
 
+		it("moves the unknown-outcome warning to the global feedback once when the recovery closes the refill dialog", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledTimes(1);
+			expect(feedbackMock.showFeedback).toHaveBeenCalledWith({ message: "refill.errors.unknown", tone: "error" });
+		});
+
+		it("sends no feedback when the recovery closes a refill dialog that holds a different or no error", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(400, () => json({}, 503));
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+			expect(result.current.refill.refillError).toBe("refill.errors.failed");
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+		});
+
 		it("leaves open dialogs alone when no reload failed before", async () => {
 			const { result, setServer } = await renderLoaded();
 			act(() => result.current.refill.openEditStockModal(staleMed, coverage));

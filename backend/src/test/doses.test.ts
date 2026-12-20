@@ -33,6 +33,7 @@ const { testClient, testDb, mockedEnv } = vi.hoisted(() => {
 vi.mock("../db/client.js", () => ({
 	db: testDb,
 	migrationsReady: Promise.resolve(),
+	readSnapshot: (queries: Parameters<typeof testDb.batch>[0]) => testDb.batch(queries),
 	withImmediateWriteTransaction: async <T>(operation: (transactionDb: typeof testDb) => Promise<T>): Promise<T> =>
 		operation(testDb),
 }));
@@ -503,6 +504,68 @@ describe("Dose Tracking API", () => {
 				expect(stock.map((entry) => entry.medicationId)).toEqual([1, 2]);
 				expect(stock[0].currentStockExact).toBe(0);
 				expect(stock[1]).toEqual({ medicationId: 2, currentStock: 8, currentStockExact: 8.75 });
+			});
+
+			it("never mixes the baselines of a stock correction that commits while the stock is read", async () => {
+				await insertUserSettings(userId, "manual");
+				await insertMedication({ id: 1, userId, packCount: 0, looseTablets: 10 });
+				await insertActiveAsNeededEffect(userId, 1, 2000);
+				const originalExecute = testClient.execute.bind(testClient);
+				const originalBatch = testClient.batch.bind(testClient);
+				// The correction updates the baseline and neutralizes the as-needed effect in one transaction.
+				const correctStock = async (looseTablets: number, effectMilli: number) => {
+					await originalBatch(
+						[
+							{ sql: "UPDATE medications SET loose_tablets = ? WHERE id = 1", args: [looseTablets] },
+							{ sql: "UPDATE as_needed_intake_events SET stock_effect_milli = ?", args: [effectMilli] },
+						],
+						"write"
+					);
+				};
+				const readStock = async (writeAfterCall: number | null) => {
+					await correctStock(10, 2000);
+					let calls = 0;
+					const afterCall = async <T>(run: () => Promise<T>): Promise<T> => {
+						const result = await run();
+						calls += 1;
+						if (calls === writeAfterCall) await correctStock(5, 0);
+						return result;
+					};
+					const executeSpy = vi
+						.spyOn(testClient, "execute")
+						.mockImplementation((...args: Parameters<typeof originalExecute>) =>
+							afterCall(() => originalExecute(...args))
+						);
+					const batchSpy = vi
+						.spyOn(testClient, "batch")
+						.mockImplementation((...args: Parameters<typeof originalBatch>) => afterCall(() => originalBatch(...args)));
+					try {
+						const response = await app.inject({
+							method: "GET",
+							url: "/doses/taken",
+							headers: { cookie: cookieHeader },
+						});
+						expect(response.statusCode).toBe(200);
+						return { exact: response.json().stock[0].currentStockExact as number, calls };
+					} finally {
+						executeSpy.mockRestore();
+						batchSpy.mockRestore();
+					}
+				};
+
+				const { calls: callsPerRequest } = await readStock(null);
+				expect(callsPerRequest).toBeGreaterThan(1);
+				// Whichever database call the correction commits after, the stock is the one from before (10 - 2)
+				// or the one from after (5) the correction, never 10 (old baseline, effect gone) or 3 (new baseline,
+				// effect still subtracted).
+				const observed = new Set<number>();
+				for (let writeAfterCall = 1; writeAfterCall <= callsPerRequest; writeAfterCall++) {
+					const { exact } = await readStock(writeAfterCall);
+					expect([8, 5], `correction committed after database call ${writeAfterCall}`).toContain(exact);
+					observed.add(exact);
+				}
+				// The sweep really moved the correction across the reads.
+				expect([...observed].sort()).toEqual([5, 8]);
 			});
 
 			it("never includes another user's medications", async () => {

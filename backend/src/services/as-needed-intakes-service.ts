@@ -225,37 +225,36 @@ export async function getActiveAsNeededStockEffectMilli(
 	return Number(row?.total ?? 0);
 }
 
+/** Active as-needed stock effect per medication of the user, as a query so a caller can read it in a snapshot. */
+export function selectActiveAsNeededStockEffects(database: Database, userId: number) {
+	return database
+		.select({
+			medicationId: asNeededIntakeEvents.medicationId,
+			total: sql<number>`coalesce(sum(${asNeededIntakeEvents.stockEffectMilli}), 0)`,
+		})
+		.from(asNeededIntakeEvents)
+		.where(and(eq(asNeededIntakeEvents.userId, userId), eq(asNeededIntakeEvents.status, "active")))
+		.groupBy(asNeededIntakeEvents.medicationId);
+}
+
+export function toStockEffectsMilliMap(rows: Array<{ medicationId: number; total: number | null }>) {
+	return new Map(rows.map((row) => [row.medicationId, Number(row.total ?? 0)]));
+}
+
 export async function getActiveAsNeededStockEffectsMilli(
 	database: Database,
 	userId: number,
 	medicationIds: number[]
 ): Promise<Map<number, number>> {
 	if (medicationIds.length === 0) return new Map();
-	const rows = await database
-		.select({
-			medicationId: asNeededIntakeEvents.medicationId,
-			total: sql<number>`coalesce(sum(${asNeededIntakeEvents.stockEffectMilli}), 0)`,
-		})
-		.from(asNeededIntakeEvents)
-		.where(
-			and(
-				eq(asNeededIntakeEvents.userId, userId),
-				eq(asNeededIntakeEvents.status, "active"),
-				inArray(asNeededIntakeEvents.medicationId, medicationIds)
-			)
-		)
-		.groupBy(asNeededIntakeEvents.medicationId);
-	return new Map(rows.map((row) => [row.medicationId, Number(row.total ?? 0)]));
+	const requestedIds = new Set(medicationIds);
+	const rows = await selectActiveAsNeededStockEffects(database, userId);
+	return toStockEffectsMilliMap(rows.filter((row) => requestedIds.has(row.medicationId)));
 }
 
-async function getAsNeededAnchorIds(
-	database: Database,
-	userId: number,
-	doseTrackingIds: number[]
-): Promise<Set<number>> {
-	if (doseTrackingIds.length === 0) return new Set();
-	const requestedIds = new Set(doseTrackingIds);
-	const rows = await database
+/** Dose-tracking IDs that anchor an as-needed intake of the user, as a query so a caller can read it in a snapshot. */
+export function selectAsNeededAnchorRows(database: Database, userId: number) {
+	return database
 		.select({ id: doseTracking.id })
 		.from(asNeededIntakeEvents)
 		.innerJoin(
@@ -266,7 +265,12 @@ async function getAsNeededAnchorIds(
 			)
 		)
 		.where(and(eq(asNeededIntakeEvents.userId, userId), eq(doseTracking.userId, userId)));
-	return new Set(rows.map((row) => row.id).filter((id) => requestedIds.has(id)));
+}
+
+/** Drops the rows that anchor an as-needed intake, leaving the scheduled doses. */
+export function excludeAsNeededAnchors<T extends { id: number }>(rows: T[], anchorRows: Array<{ id: number }>): T[] {
+	const anchorIds = new Set(anchorRows.map((row) => row.id));
+	return rows.filter((row) => !anchorIds.has(row.id));
 }
 
 export async function filterScheduledDoseRows<T extends { id: number }>(
@@ -274,12 +278,8 @@ export async function filterScheduledDoseRows<T extends { id: number }>(
 	userId: number,
 	rows: T[]
 ): Promise<T[]> {
-	const anchorIds = await getAsNeededAnchorIds(
-		database,
-		userId,
-		rows.map((row) => row.id)
-	);
-	return rows.filter((row) => !anchorIds.has(row.id));
+	if (rows.length === 0) return rows;
+	return excludeAsNeededAnchors(rows, await selectAsNeededAnchorRows(database, userId));
 }
 
 async function getReplacementEventIds(

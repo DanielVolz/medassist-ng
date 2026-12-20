@@ -3,11 +3,11 @@ import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { doseTracking, intakeJournal, medications, type shareTokens, userSettings } from "../db/schema.js";
+import { doseTracking, intakeJournal, medications, type shareTokens } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "../services/as-needed-intakes-service.js";
-import { computeMedicationStocks } from "../services/current-stock.js";
+import { filterScheduledDoseRows } from "../services/as-needed-intakes-service.js";
+import { loadDoseStockSnapshot } from "../services/dose-stock-snapshot.js";
 import {
 	clearSkippedDosesForUser,
 	findDoseTrackingRows,
@@ -391,23 +391,8 @@ export async function doseRoutes(app: FastifyInstance) {
 		async (request, reply) => {
 			const userId = await getUserId(request, reply);
 
-			// Raw lists intentionally return every row of a dose: clients resolve the effective state, and
-			// collapsing here would drop the cross-time-zone ID and the outside-link protection info.
-			// Get all taken doses for this user (no time limit)
-			const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
-			const doses = await filterScheduledDoseRows(db, userId, allDoses);
-
-			// Stock is computed from the same dose rows as the response, so the client never mixes two states.
-			const userMedications = await db.select().from(medications).where(eq(medications.userId, userId));
-			const [settings] = await db
-				.select({ stockCalculationMode: userSettings.stockCalculationMode })
-				.from(userSettings)
-				.where(eq(userSettings.userId, userId));
-			const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
-				db,
-				userId,
-				userMedications.map((medication) => medication.id)
-			);
+			// Every dose row of the user (no time limit) and the stock computed from the same snapshot.
+			const { doses, stock } = await loadDoseStockSnapshot(userId);
 
 			return {
 				doses: doses.map((d) => ({
@@ -417,12 +402,7 @@ export async function doseRoutes(app: FastifyInstance) {
 					takenSource: d.takenSource ?? "manual",
 					dismissed: d.dismissed ?? false,
 				})),
-				stock: computeMedicationStocks({
-					medications: userMedications,
-					doses,
-					stockCalculationMode: settings?.stockCalculationMode === "manual" ? "manual" : "automatic",
-					asNeededStockEffectsMilli,
-				}),
+				stock,
 			};
 		}
 	);

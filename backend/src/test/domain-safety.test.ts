@@ -50,6 +50,7 @@ const { testClient, testDb, testDbPath, mockedEnv } = vi.hoisted(() => {
 vi.mock("../db/client.js", () => ({
 	db: testDb,
 	migrationsReady: Promise.resolve(),
+	readSnapshot: (queries: Parameters<typeof testDb.batch>[0]) => testDb.batch(queries),
 	withImmediateWriteTransaction: async <T>(operation: (transactionDb: typeof testDb) => Promise<T>): Promise<T> =>
 		operation(testDb),
 }));

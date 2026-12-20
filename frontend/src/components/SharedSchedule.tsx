@@ -37,6 +37,7 @@ import {
 } from "../types";
 import { AppButton } from "../ui/primitives/AppButton";
 import { AppTooltip, AppTooltipTrigger } from "../ui/primitives/AppTooltip";
+import { withClientTimezone } from "../utils/client-timezone";
 import { isSkippedDoseRow, resolveEffectiveDoseRows, toStoredDoseId } from "../utils/dose-id-aliases";
 import { formatDisplayDate, getSystemLocale } from "../utils/formatters";
 import { getIntakeDailyRate, getMedicationIntakes, iterateIntakeOccurrences } from "../utils/intake-schedule";
@@ -50,6 +51,11 @@ import { MedicationAvatar } from "./MedicationAvatar";
 import { SharedMedicationOverviewSection } from "./SharedMedicationOverviewSection";
 import sharedClasses from "./SharedSchedule.module.css";
 import { ThemeMenu } from "./ThemeMenu";
+
+/** Share requests that pass the backend's day guards carry the browser's time zone. */
+function shareFetch(input: string, init?: RequestInit): Promise<Response> {
+	return fetch(input, withClientTimezone(init));
+}
 
 async function readSharedJournalError(response: Response, fallbackMessage: string): Promise<string> {
 	try {
@@ -255,7 +261,7 @@ export function SharedSchedule() {
 			setSharedJournalError(null);
 
 			try {
-				const response = await fetch(`/api/share/${token}/journal/event/${encodeURIComponent(storedDoseId)}`);
+				const response = await shareFetch(`/api/share/${token}/journal/event/${encodeURIComponent(storedDoseId)}`);
 				if (!response.ok) {
 					setSharedJournalEntry(null);
 					setSharedJournalError(await readSharedJournalError(response, t("journal.errors.loadFailed")));
@@ -299,11 +305,14 @@ export function SharedSchedule() {
 			setSharedJournalError(null);
 
 			try {
-				const response = await fetch(`/api/share/${token}/journal/event/${encodeURIComponent(sharedJournalDoseId)}`, {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ note, mood }),
-				});
+				const response = await shareFetch(
+					`/api/share/${token}/journal/event/${encodeURIComponent(sharedJournalDoseId)}`,
+					{
+						method: "PUT",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ note, mood }),
+					}
+				);
 
 				if (!response.ok) {
 					setSharedJournalError(await readSharedJournalError(response, t("journal.errors.saveFailed")));
@@ -338,7 +347,7 @@ export function SharedSchedule() {
 		if (!token) return;
 		if (mutationInFlightRef.current > 0) return;
 		try {
-			const res = await fetch(`/api/share/${token}/doses`);
+			const res = await shareFetch(`/api/share/${token}/doses`);
 			if (res.ok) {
 				if (mutationInFlightRef.current > 0) return;
 
@@ -450,7 +459,7 @@ export function SharedSchedule() {
 
 		// Send to server
 		try {
-			const response = await fetch(`/api/share/${token}/doses`, {
+			const response = await shareFetch(`/api/share/${token}/doses`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ doseId }),
@@ -533,7 +542,7 @@ export function SharedSchedule() {
 		});
 
 		try {
-			const response = await fetch(`/api/share/${token}/doses/skip`, {
+			const response = await shareFetch(`/api/share/${token}/doses/skip`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ doseId }),
@@ -593,7 +602,7 @@ export function SharedSchedule() {
 
 		// Send to server
 		try {
-			await fetch(`/api/share/${token}/doses/${encodeURIComponent(toStoredDoseId(doseId))}`, {
+			await shareFetch(`/api/share/${token}/doses/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 				method: "DELETE",
 			});
 		} catch {
@@ -632,7 +641,7 @@ export function SharedSchedule() {
 		});
 
 		try {
-			await fetch(`/api/share/${token}/doses/skip/${encodeURIComponent(toStoredDoseId(doseId))}`, {
+			await shareFetch(`/api/share/${token}/doses/skip/${encodeURIComponent(toStoredDoseId(doseId))}`, {
 				method: "DELETE",
 			});
 		} catch {

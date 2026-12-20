@@ -18,6 +18,8 @@ import {
 } from "./as-needed-intakes-service.js";
 import { computeMedicationCurrentStock } from "./current-stock.js";
 
+type Database = typeof db;
+
 export type DoseTrackingSource = "manual" | "automatic" | "notification";
 
 export type MarkDoseTakenResult =
@@ -54,18 +56,21 @@ function isDoseTrackingUniqueConflict(error: unknown): boolean {
 	return message.includes("unique") && message.includes("dose_tracking");
 }
 
-/** The user's configured time zone, which decides which calendar day a dose ID refers to as "today". */
-export async function loadUserTimezone(userId: number): Promise<string> {
+/**
+ * The time zone that decides which calendar day a dose ID refers to as "today": the user's configured zone,
+ * else the caller's already validated client zone, else the server zone.
+ */
+export async function loadUserTimezone(userId: number, clientTimezone?: string | null): Promise<string> {
 	const [settings] = await db
 		.select({ timezone: userSettings.timezone })
 		.from(userSettings)
 		.where(eq(userSettings.userId, userId));
-	return getEffectiveTimezone(settings?.timezone);
+	return getEffectiveTimezone(settings?.timezone, clientTimezone);
 }
 
 /** "Today" for the user's calendar; load once per request or batch and pass it to the per-dose checks. */
-export async function loadTodayDoseDayKeys(userId: number): Promise<TodayDoseDayKeys> {
-	return getTodayDoseDayKeys(await loadUserTimezone(userId));
+export async function loadTodayDoseDayKeys(userId: number, clientTimezone?: string | null): Promise<TodayDoseDayKeys> {
+	return getTodayDoseDayKeys(await loadUserTimezone(userId, clientTimezone));
 }
 
 /**
@@ -75,10 +80,11 @@ export async function loadTodayDoseDayKeys(userId: number): Promise<TodayDoseDay
  */
 export async function findDoseTrackingRows(
 	userId: number,
-	doseId: string
+	doseId: string,
+	database: Database = db
 ): Promise<(typeof doseTracking.$inferSelect)[]> {
 	const lookupForms = getDoseIdLookupForms(doseId);
-	const rows = await db
+	const rows = await database
 		.select()
 		.from(doseTracking)
 		.where(and(eq(doseTracking.userId, userId), inArray(doseTracking.doseId, lookupForms)));
@@ -89,9 +95,13 @@ export async function findDoseTrackingRows(
  * True when any stored form of one of the doses is the reserved anchor of an as-needed intake. Scheduled
  * mutations on such a dose are invalid under every ID form, because the lookups they run match the anchor too.
  */
-export async function hasAsNeededAnchorForDoses(userId: number, doseIds: string[]): Promise<boolean> {
+export async function hasAsNeededAnchorForDoses(
+	userId: number,
+	doseIds: string[],
+	database: Database = db
+): Promise<boolean> {
 	const lookupForms = doseIds.flatMap(getDoseIdLookupForms);
-	return (await getAsNeededAnchorDoseIds(db, userId, lookupForms)).size > 0;
+	return (await getAsNeededAnchorDoseIds(database, userId, lookupForms)).size > 0;
 }
 
 async function findDoseTrackingRow(
@@ -106,33 +116,36 @@ async function findDoseTrackingRow(
  * most recently updated entry of the removed rows, so a note is not lost to the cascade. Further entries of
  * removed rows are dropped with them instead of being merged.
  */
-export async function removeDuplicateDoseRows(input: {
-	userId: number;
-	keepRowId: number | null;
-	removeRowIds: number[];
-}): Promise<void> {
+export async function removeDuplicateDoseRows(
+	input: {
+		userId: number;
+		keepRowId: number | null;
+		removeRowIds: number[];
+	},
+	database: Database = db
+): Promise<void> {
 	if (input.removeRowIds.length === 0) return;
 	if (input.keepRowId !== null) {
-		const [keptEntry] = await db
+		const [keptEntry] = await database
 			.select({ id: intakeJournal.id })
 			.from(intakeJournal)
 			.where(and(eq(intakeJournal.userId, input.userId), eq(intakeJournal.doseTrackingId, input.keepRowId)));
 		if (!keptEntry) {
-			const [movableEntry] = await db
+			const [movableEntry] = await database
 				.select({ id: intakeJournal.id })
 				.from(intakeJournal)
 				.where(and(eq(intakeJournal.userId, input.userId), inArray(intakeJournal.doseTrackingId, input.removeRowIds)))
 				.orderBy(desc(intakeJournal.updatedAt), desc(intakeJournal.id))
 				.limit(1);
 			if (movableEntry) {
-				await db
+				await database
 					.update(intakeJournal)
 					.set({ doseTrackingId: input.keepRowId })
 					.where(eq(intakeJournal.id, movableEntry.id));
 			}
 		}
 	}
-	await db
+	await database
 		.delete(doseTracking)
 		.where(and(eq(doseTracking.userId, input.userId), inArray(doseTracking.id, input.removeRowIds)));
 }

@@ -1,4 +1,4 @@
-import { APP_LANGUAGES } from "@medassist/shared";
+import { APP_LANGUAGES, type MedicationStock } from "@medassist/shared";
 import { and, desc, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
 import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "../services/as-needed-intakes-service.js";
 import { buildSharedMedicationOverview } from "../services/coverage.js";
-import { computeMedicationCurrentStock } from "../services/current-stock.js";
+import { computeMedicationStockSnapshot } from "../services/current-stock.js";
 import {
 	getPublicShareContext,
 	getPublicShareLanguage,
@@ -226,7 +226,11 @@ async function getActiveMedicationsForPerson(userId: number, takenBy: string): P
 	});
 }
 
-function toSharedScheduleMedication(medication: MedicationRow, shareTakenBy: string, currentStock?: number | null) {
+function toSharedScheduleMedication(
+	medication: MedicationRow,
+	shareTakenBy: string,
+	stock?: Omit<MedicationStock, "medicationId">
+) {
 	const schedule = normalizeMedicationSchedule(medication);
 	const intakes = scopeIntakesToTakenBy(schedule.intakes, schedule.takenBy, shareTakenBy);
 	const blisters = intakes.map((intake) => ({
@@ -262,7 +266,8 @@ function toSharedScheduleMedication(medication: MedicationRow, shareTakenBy: str
 		updatedAt: medication.updatedAt,
 		lastStockCorrectionAt: medication.lastStockCorrectionAt?.getTime() ?? null,
 		stockAdjustment: medication.stockAdjustment ?? 0,
-		currentStock: currentStock ?? null,
+		currentStock: stock?.currentStock ?? null,
+		currentStockExact: stock?.currentStockExact ?? null,
 	};
 }
 
@@ -371,13 +376,13 @@ export async function shareRoutes(app: FastifyInstance) {
 
 			// Calculate authoritative currentStock for each medication
 			const medicationsWithBlisters = meds.map((medication) => {
-				const currentStock = computeMedicationCurrentStock({
+				const stock = computeMedicationStockSnapshot({
 					medication,
 					doses: scheduledDoses,
 					stockCalculationMode,
 					asNeededStockEffectMilli: asNeededStockEffectsMilli.get(medication.id) ?? 0,
 				});
-				return toSharedScheduleMedication(medication, share.takenBy, currentStock);
+				return toSharedScheduleMedication(medication, share.takenBy, stock);
 			});
 
 			const medicationOverview = shareMedicationOverview

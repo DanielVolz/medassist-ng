@@ -373,6 +373,7 @@ type SharedMedication = {
 	lastStockCorrectionAt?: number | null; // Timestamp in ms for stock correction cutoff
 	stockAdjustment?: number; // Manual stock adjustment
 	currentStock?: number | null; // Authoritative backend stock (null if unavailable)
+	currentStockExact?: number | null; // Unfloored authoritative stock for exact days-left maths (null if unavailable)
 };
 
 export type SharedScheduleData = {

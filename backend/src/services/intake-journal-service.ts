@@ -378,6 +378,61 @@ export async function deleteIntakeJournalForDoseEvent(input: { userId: number; d
 	});
 }
 
+type HistoryRowOrderKeys = {
+	id: number;
+	scheduledFor: Date;
+	eventOccurredAt: Date | null;
+	updatedAt: Date;
+};
+
+function isAsNeededHistoryRow(row: { eventId: string | null; eventOccurredAt: Date | null }): boolean {
+	return row.eventId !== null && row.eventOccurredAt !== null;
+}
+
+/** The history order of the SQL query (occurrence, then update time, newest first) with the entry ID as tiebreak. */
+function compareHistoryRows(a: HistoryRowOrderKeys, b: HistoryRowOrderKeys): number {
+	const occurredAtDifference =
+		(b.eventOccurredAt ?? b.scheduledFor).getTime() - (a.eventOccurredAt ?? a.scheduledFor).getTime();
+	if (occurredAtDifference !== 0) return occurredAtDifference;
+	const updatedAtDifference = b.updatedAt.getTime() - a.updatedAt.getTime();
+	if (updatedAtDifference !== 0) return updatedAtDifference;
+	return b.id - a.id;
+}
+
+const DOSE_LOOKUP_CHUNK_SIZE = 500;
+
+/**
+ * The effective row of each scheduled dose in `doseIds`, keyed by canonical dose ID. Only the rows stored under a
+ * listed dose's canonical or legacy ID are read, so the work follows the requested history and not the account's
+ * whole dose log. As-needed anchors are excluded: a companion event marks the row as no scheduled dose, even
+ * when its ID looks like one.
+ */
+async function loadEffectiveDoseRows(
+	userId: number,
+	doseIds: string[]
+): Promise<Map<string, typeof doseTracking.$inferSelect>> {
+	const lookupForms = [...new Set(doseIds.flatMap(getDoseIdLookupForms))];
+	const doseRows: Array<typeof doseTracking.$inferSelect> = [];
+	for (let index = 0; index < lookupForms.length; index += DOSE_LOOKUP_CHUNK_SIZE) {
+		const chunkRows = await db
+			.select({ doseRow: doseTracking })
+			.from(doseTracking)
+			.leftJoin(
+				asNeededIntakeEvents,
+				and(eq(asNeededIntakeEvents.doseTrackingId, doseTracking.id), eq(asNeededIntakeEvents.userId, userId))
+			)
+			.where(
+				and(
+					eq(doseTracking.userId, userId),
+					inArray(doseTracking.doseId, lookupForms.slice(index, index + DOSE_LOOKUP_CHUNK_SIZE)),
+					isNull(asNeededIntakeEvents.id)
+				)
+			);
+		doseRows.push(...chunkRows.map((row) => row.doseRow));
+	}
+	return new Map(collapseToEffectiveDoseRows(doseRows).map((row) => [canonicalizeDoseId(row.doseId), row]));
+}
+
 export async function listIntakeJournalEntriesForUser(input: {
 	userId: number;
 	medicationId?: number;
@@ -448,15 +503,13 @@ export async function listIntakeJournalEntriesForUser(input: {
 		);
 
 	// A legacy and a canonical row of one scheduled dose list once; the limit therefore applies after grouping.
-	const effectiveDoseRowByCanonicalDoseId = new Map(
-		collapseToEffectiveDoseRows(await db.select().from(doseTracking).where(eq(doseTracking.userId, input.userId))).map(
-			(row) => [canonicalizeDoseId(row.doseId), row]
-		)
+	const effectiveDoseRowByCanonicalDoseId = await loadEffectiveDoseRows(
+		input.userId,
+		rows.filter((row) => !isAsNeededHistoryRow(row)).map((row) => row.doseId)
 	);
 	const rowsByDose = new Map<string, typeof rows>();
 	for (const row of rows) {
-		const isAsNeeded = row.eventId !== null && row.eventOccurredAt !== null;
-		const doseKey = isAsNeeded ? `as-needed-journal:${row.id}` : canonicalizeDoseId(row.doseId);
+		const doseKey = isAsNeededHistoryRow(row) ? `as-needed-journal:${row.id}` : canonicalizeDoseId(row.doseId);
 		rowsByDose.set(doseKey, [...(rowsByDose.get(doseKey) ?? []), row]);
 	}
 	const doseRows: typeof rows = [];
@@ -486,8 +539,11 @@ export async function listIntakeJournalEntriesForUser(input: {
 		});
 	}
 
+	// Grouping moved entries away from their SQL position, so the order is restored before the limit applies.
+	doseRows.sort(compareHistoryRows);
+
 	return doseRows.slice(0, input.limit ?? 100).map((row) => {
-		const isAsNeeded = row.eventId !== null && row.eventOccurredAt !== null;
+		const isAsNeeded = isAsNeededHistoryRow(row);
 		let status: IntakeJournalHistoryEntry["status"];
 		let takenAt: Date;
 		let takenSource: IntakeJournalHistoryEntry["takenSource"];

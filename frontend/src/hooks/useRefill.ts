@@ -232,16 +232,18 @@ export function useRefill(): UseRefillReturn {
 					reportFailure(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
 					return;
 				}
-				// Reload medications to get updated stock
-				void loadMeds();
-				if (!isDialogLive()) {
-					// The dialog was dismissed meanwhile. The refill history may belong to another medication by now.
-					return;
+				// Reload medications to get updated stock. The lock is held until the reload has finished, so a
+				// correction can never be computed from the stock from before this refill.
+				const stockReloaded = loadMeds();
+				// A dismissed dialog leaves nothing to close, and its refill history may belong to another
+				// medication by now.
+				if (isDialogLive()) {
+					resetRefillForm();
+					closeRefillModal();
+					// Reload refill history
+					await loadRefillHistory(medId);
 				}
-				resetRefillForm();
-				closeRefillModal();
-				// Reload refill history
-				await loadRefillHistory(medId);
+				await stockReloaded;
 			} finally {
 				if (mutationLockRef.current === token) {
 					mutationLockRef.current = null;
@@ -437,6 +439,14 @@ export function useRefill(): UseRefillReturn {
 		setEditStockPartialBlisterPills(partialPills);
 		setEditStockLoosePills(isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose);
 		setShowEditStockModal(true);
+	}, []);
+
+	// Logout unmounts the provider instead of switching identity. A request that settles afterwards must not
+	// find its lock, so it neither reports to the surviving feedback stack nor updates this unmounted hook.
+	useEffect(() => {
+		return () => {
+			mutationLockRef.current = null;
+		};
 	}, []);
 
 	useEffect(() => {

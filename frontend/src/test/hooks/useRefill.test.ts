@@ -477,9 +477,8 @@ describe("useRefill", () => {
 
 		const postCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "POST").length;
 
-		function startRefill() {
+		function startRefill(loadMeds: ReturnType<typeof reloadDone> = reloadDone()) {
 			const request = deferFetch();
-			const loadMeds = reloadDone();
 			const hook = renderHook(() => useRefill());
 			act(() => hook.result.current.openRefillModal());
 			let pending: Promise<void> = Promise.resolve();
@@ -600,6 +599,98 @@ describe("useRefill", () => {
 			expect(result.current.refillHistory).toEqual(history);
 			expect(loadMeds).toHaveBeenCalledTimes(1);
 			expect(authFetchMock).toHaveBeenNthCalledWith(2, "/api/medications/1/refills");
+		});
+
+		describe("stock reload after a successful refill", () => {
+			const bottleMed = createRefillMedication({
+				id: 5,
+				packageType: "bottle",
+				totalPills: 120,
+				looseTablets: 120,
+			});
+			const coverage = { all: [] as Coverage[] };
+
+			it.each([
+				["the dialog is dismissed", true],
+				["the history response has arrived", false],
+			])("keeps the lock until the stock reload has finished when %s first", async (_name, dismissFirst) => {
+				const reload = deferred<void>();
+				const loadMeds = vi.fn(() => reload.promise);
+				const { result, request, pending } = startRefill(loadMeds);
+				if (dismissFirst) act(() => result.current.closeRefillModal());
+				(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: () => Promise.resolve([]) });
+				let settled = false;
+
+				await act(async () => {
+					request.resolve({ ok: true, status: 200 });
+					void pending().then(() => {
+						settled = true;
+					});
+				});
+
+				// The stock in the app is still the one from before the refill.
+				expect(loadMeds).toHaveBeenCalledTimes(1);
+				expect(settled).toBe(false);
+				expect(result.current.refillSaving).toBe(true);
+				act(() => result.current.openRefillModal());
+				act(() => result.current.openEditStockModal(bottleMed, coverage));
+				expect(result.current.showRefillModal).toBe(false);
+				expect(result.current.showEditStockModal).toBe(false);
+				const patchCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
+				await act(async () => {
+					await result.current.submitStockCorrection(5, bottleMed, reloadDone());
+				});
+				expect(patchCalls()).toBe(0);
+
+				await act(async () => {
+					reload.resolve();
+					await pending();
+				});
+
+				expect(result.current.refillSaving).toBe(false);
+				act(() => result.current.openEditStockModal(bottleMed, coverage));
+				expect(result.current.showEditStockModal).toBe(true);
+			});
+		});
+
+		describe("unmount", () => {
+			it.each<[string, (request: ReturnType<typeof deferFetch>) => void, string | null]>([
+				["a 400 response", (request) => request.resolve({ ok: false, status: 400 }), null],
+				["a 500 response", (request) => request.resolve({ ok: false, status: 500 }), "silent"],
+				["a network failure", (request) => request.reject(new Error("offline")), "silent"],
+			])("reports nothing and updates nothing when a pending refill settles with %s", async (_name, settle, reload) => {
+				const { result, unmount, request, loadMeds, pending } = startRefill();
+				act(() => result.current.closeRefillModal());
+
+				unmount();
+				await act(async () => {
+					settle(request);
+					await pending();
+				});
+
+				expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+				expect(result.current.refillError).toBeNull();
+				if (reload === null) {
+					expect(loadMeds).not.toHaveBeenCalled();
+				} else {
+					expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+				}
+			});
+
+			it("reloads the stock without touching the history when a pending refill succeeds", async () => {
+				const { result, unmount, request, loadMeds, pending } = startRefill();
+				act(() => result.current.closeRefillModal());
+
+				unmount();
+				await act(async () => {
+					request.resolve({ ok: true, status: 200 });
+					await pending();
+				});
+
+				expect(loadMeds).toHaveBeenCalledTimes(1);
+				expect(authFetchMock).toHaveBeenCalledTimes(1);
+				expect(feedbackMock.showFeedback).not.toHaveBeenCalled();
+			});
 		});
 
 		describe("identity switch", () => {

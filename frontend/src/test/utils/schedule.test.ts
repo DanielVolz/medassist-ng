@@ -6,6 +6,8 @@ import {
 	calculateCoverage,
 	computeMissedPastDoseIds,
 	expandDoseIds,
+	findMedCoverage,
+	getCoverageStockFloor,
 	getReminderStatusText,
 	getStockStatus,
 	isDoseDismissed,
@@ -2573,5 +2575,141 @@ describe("weekday intake schedules", () => {
 			medsLeft: 9,
 			daysLeft: 21,
 		});
+	});
+});
+
+describe("calculateCoverage stockFloor", () => {
+	beforeEach(() => {
+		vi.setSystemTime(new Date("2024-03-15T12:00:00Z"));
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function coverageAfterManualDoses(totalPills: number, usage: number, doseCount: number): Coverage {
+		const med: Medication = {
+			id: 1,
+			name: "Bottle",
+			packageType: "bottle",
+			packCount: 1,
+			blistersPerPack: 1,
+			pillsPerBlister: 1,
+			totalPills,
+			looseTablets: totalPills,
+			takenBy: [],
+			blisters: [{ usage, every: 1, start: "2024-03-01T09:00:00" }],
+			updatedAt: null,
+		};
+		const takenDoses = new Set<string>();
+		for (let day = 0; day < doseCount; day++) {
+			takenDoses.add(`1-0-${new Date(2024, 2, 1 + day).getTime()}`);
+		}
+
+		return calculateCoverage([med], [], "en", 7, "manual", takenDoses).all[0];
+	}
+
+	it("floors the raw stock while medsLeft keeps its rounded display value", () => {
+		const entry = coverageAfterManualDoses(100, 0.04, 1);
+
+		expect(entry.medsLeft).toBe(100);
+		expect(entry.stockFloor).toBe(99);
+	});
+
+	it("floors a fractional stock to the whole unit", () => {
+		const entry = coverageAfterManualDoses(21, 0.3, 1);
+
+		expect(entry.medsLeft).toBe(20.7);
+		expect(entry.stockFloor).toBe(20);
+	});
+
+	it("reports 3 (not the drifted 2.999999999999999) for ten 0.7 doses from 10", () => {
+		// Ten consumed doses of 0.7 leave exactly 3 mathematically, but accumulating 0.7 ten times
+		// yields 2.999999999999999 in floating point. A raw Math.floor would show 2; the
+		// noise-tolerant stockFloor must show the correct 3.
+		const entry = coverageAfterManualDoses(10, 0.7, 10);
+
+		expect(entry.stockFloor).toBe(3);
+	});
+
+	it("rounds half a micro-unit up like the backend (8.9999995 floors to 9)", () => {
+		// Number((8.9999995).toFixed(6)) is 8.999999 and would floor to 8; the backend's
+		// Math.round(stock * 1_000_000) gives 9.
+		const entry = coverageAfterManualDoses(9, 0.0000005, 1);
+
+		expect(entry.stockFloor).toBe(9);
+	});
+
+	it("never goes below zero", () => {
+		const entry = coverageAfterManualDoses(2, 1, 5);
+
+		expect(entry.medsLeft).toBe(0);
+		expect(entry.stockFloor).toBe(0);
+	});
+});
+
+describe("getCoverageStockFloor", () => {
+	const entry = (stockFloor: number | undefined): Coverage => ({
+		name: "Med",
+		medsLeft: 20.7,
+		stockFloor,
+		daysLeft: null,
+		depletionDate: null,
+		depletionTime: null,
+		nextDose: null,
+	});
+
+	it("uses the coverage stock floor when available", () => {
+		expect(getCoverageStockFloor(entry(20), 50)).toBe(20);
+	});
+
+	it("falls back to the floored database total without coverage", () => {
+		expect(getCoverageStockFloor(undefined, 12.9)).toBe(12);
+	});
+
+	it("rounds float noise in the database total like the backend", () => {
+		const noisyTotal = 1 + 400 / 1000 - 0.4;
+
+		expect(noisyTotal).toBeLessThan(1);
+		expect(getCoverageStockFloor(undefined, noisyTotal)).toBe(1);
+		expect(getCoverageStockFloor(entry(undefined), noisyTotal)).toBe(1);
+	});
+
+	it("falls back to the database total when the entry has no stock floor", () => {
+		expect(getCoverageStockFloor(entry(undefined), 7)).toBe(7);
+	});
+
+	it("never returns a negative stock", () => {
+		expect(getCoverageStockFloor(undefined, -3)).toBe(0);
+	});
+});
+
+describe("findMedCoverage", () => {
+	const med = { id: 2, name: "Same Name", genericName: null } as Medication;
+	const entry = (overrides: Partial<Coverage>): Coverage => ({
+		name: "Same Name",
+		medsLeft: 0,
+		daysLeft: null,
+		depletionDate: null,
+		depletionTime: null,
+		nextDose: null,
+		...overrides,
+	});
+
+	it("prefers the medication ID over a duplicate display name", () => {
+		const result = findMedCoverage(
+			[entry({ medicationId: 1, medsLeft: 5 }), entry({ medicationId: 2, medsLeft: 9 })],
+			med
+		);
+
+		expect(result?.medsLeft).toBe(9);
+	});
+
+	it("falls back to the display name for entries without an ID", () => {
+		expect(findMedCoverage([entry({ medsLeft: 4 })], med)?.medsLeft).toBe(4);
+	});
+
+	it("does not match another medication's entry by name", () => {
+		expect(findMedCoverage([entry({ medicationId: 1 })], med)).toBeUndefined();
 	});
 });

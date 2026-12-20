@@ -1,8 +1,29 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MedDetailModal } from "../../components/MedDetailModal";
+import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication, RefillEntry, StockThresholds } from "../../types";
 import * as utils from "../../utils";
+
+// The shared i18n mock returns bare keys. This file also needs the interpolated composition values, so it
+// renders them next to the key and mirrors the shared mock for the count interpolation it already relies on.
+vi.mock("react-i18next", () => ({
+	useTranslation: () => ({
+		t: (key: string, options?: Record<string, unknown>) => {
+			if (key === "editStock.currentComposition") {
+				return `${key}|${options?.fullBlisters}|${options?.partialPills}|${options?.loosePills}|${options?.total}`;
+			}
+			return options?.count === undefined ? key : `${key}_${options.count}`;
+		},
+		i18n: { language: "en-US", changeLanguage: vi.fn() },
+	}),
+	I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
+	initReactI18next: { type: "3rdParty", init: vi.fn() },
+}));
+
+vi.mock("../../components/Auth", () => ({
+	useAuth: () => ({ authFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) }),
+}));
 
 const defaultSettings: StockThresholds = {
 	lowStockDays: 7,
@@ -31,6 +52,7 @@ const mockMedication: Medication = {
 const mockCoverage: Coverage = {
 	name: "Test Med",
 	medsLeft: 25,
+	stockFloor: 25,
 	daysLeft: 25,
 	depletionDate: "2024-04-01",
 	depletionTime: Date.now() + 25 * 86400000,
@@ -53,11 +75,13 @@ const defaultProps = {
 	onCloseEditStockModal: vi.fn(),
 	refillPacks: 0,
 	onRefillPacksChange: vi.fn(),
+	onRefillPacksCap: vi.fn(),
 	refillLoose: 0,
 	onRefillLooseChange: vi.fn(),
 	usePrescriptionRefill: false,
 	onUsePrescriptionRefillChange: vi.fn(),
 	refillSaving: false,
+	refillError: null,
 	refillHistory: [] as RefillEntry[],
 	refillHistoryExpanded: false,
 	onRefillHistoryExpandedChange: vi.fn(),
@@ -371,6 +395,21 @@ describe("MedDetailModal with refill modal", () => {
 		expect(getRefillDialog()).toBeInTheDocument();
 	});
 
+	it.each(["refill.errors.failed", "refill.errors.conflict", "refill.errors.unknown"])(
+		"shows the refill error %s inside the refill dialog",
+		(message) => {
+			render(<MedDetailModal {...defaultProps} showRefillModal={true} refillError={message} />);
+
+			expect(within(getRefillDialog()).getByRole("alert")).toHaveTextContent(message);
+		}
+	);
+
+	it("shows no refill alert without a refill error", () => {
+		render(<MedDetailModal {...defaultProps} showRefillModal={true} refillError={null} />);
+
+		expect(within(getRefillDialog()).queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("calls onCloseRefillModal when refill modal closed", () => {
 		const onCloseRefillModal = vi.fn();
 		render(<MedDetailModal {...defaultProps} showRefillModal={true} onCloseRefillModal={onCloseRefillModal} />);
@@ -456,7 +495,7 @@ describe("MedDetailModal with refill modal", () => {
 		render(<MedDetailModal {...defaultProps} showEditStockModal={true} />);
 
 		expect(screen.queryByText("editStock.packageSizeBreakdown")).not.toBeInTheDocument();
-		expect(screen.getByText("editStock.currentComposition")).toBeInTheDocument();
+		expect(screen.getByText(/^editStock\.currentComposition\|/)).toBeInTheDocument();
 	});
 
 	it("shows numeric package size text for bottle stock correction", () => {
@@ -617,6 +656,20 @@ describe("MedDetailModal actions", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: /editStock\.buttonLabel/i }));
 		expect(onOpenEditStockModal).toHaveBeenCalledTimes(1);
+	});
+
+	it("disables both stock openers while a refill is saving", () => {
+		render(<MedDetailModal {...defaultProps} refillSaving={true} />);
+
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeDisabled();
+	});
+
+	it("disables both stock openers while a stock correction is saving", () => {
+		render(<MedDetailModal {...defaultProps} editStockSaving={true} />);
+
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeDisabled();
 	});
 
 	it("does not render export calendar button when no blisters exist", () => {
@@ -944,6 +997,81 @@ describe("MedDetailModal partial blister normalization", () => {
 	});
 });
 
+describe("MedDetailModal stock correction baseline", () => {
+	const bottleMed: Medication = {
+		...mockMedication,
+		packageType: "bottle",
+		packCount: 0,
+		blistersPerPack: 1,
+		pillsPerBlister: 1,
+		looseTablets: 100,
+		totalPills: 100,
+	};
+
+	function renderPrefilledCorrection(medsLeft: number, stockFloor: number, prefill: number) {
+		const coverage: Coverage = {
+			name: "Test Med",
+			medsLeft,
+			stockFloor,
+			daysLeft: 20,
+			depletionDate: "2024-04-01",
+			depletionTime: Date.now() + 20 * 86400000,
+			nextDose: null,
+		};
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={bottleMed}
+				coverage={{ all: [coverage] }}
+				showEditStockModal={true}
+				editStockPartialBlisterPills={prefill}
+			/>
+		);
+
+		const differenceLabel = within(getEditStockDialog()).getByText("editStock.difference:");
+		return differenceLabel.parentElement as HTMLElement;
+	}
+
+	it("shows no difference for the floored prefill of a fractional stock", () => {
+		const differenceRow = renderPrefilledCorrection(20.7, 20, 20);
+
+		expect(differenceRow).toHaveTextContent(/^editStock\.difference:\s*0\b/);
+		expect(differenceRow).not.toHaveTextContent("-1");
+	});
+
+	it("builds the composition from the floored stock like the inputs and the current total", () => {
+		const blisterMed: Medication = {
+			...mockMedication,
+			packCount: 2,
+			blistersPerPack: 5,
+			pillsPerBlister: 10,
+			looseTablets: 0,
+		};
+		// Raw stock 99.96 displays as 100 (medsLeft) but the backend floors it to 99.
+		const coverage: Coverage = { ...mockCoverage, medsLeft: 100, stockFloor: 99 };
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={blisterMed}
+				coverage={{ all: [coverage] }}
+				showEditStockModal={true}
+			/>
+		);
+
+		// 9 full blisters + 9 partial pills = 99; the rounded 100 would show 10 full blisters + 0.
+		expect(screen.getByText("editStock.currentComposition|9|9|0|99")).toBeInTheDocument();
+	});
+
+	it("shows no difference when display rounding reaches the next whole unit", () => {
+		const differenceRow = renderPrefilledCorrection(100, 99, 99);
+
+		expect(differenceRow).toHaveTextContent(/^editStock\.difference:\s*0\b/);
+		expect(differenceRow).not.toHaveTextContent("-1");
+	});
+});
+
 describe("MedDetailModal stock overflow warning", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -986,6 +1114,29 @@ describe("MedDetailModal stock overflow warning", () => {
 
 		// packageSize = 30, currentStock = 30 — equal, no warning
 		expect(screen.getByText("30 / 30").querySelector("svg")).not.toBeInTheDocument();
+	});
+});
+
+describe("MedDetailModal blister stock with loose pills", () => {
+	it("counts loose pills toward the displayed total instead of warning about overflow", () => {
+		const coverage: Coverage = {
+			name: "Test Med",
+			medsLeft: 40,
+			daysLeft: 40,
+			depletionDate: "2024-03-01",
+			depletionTime: Date.now() + 40 * 86400000,
+			nextDose: null,
+		};
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={{ ...mockMedication, looseTablets: 10 }}
+				coverage={{ all: [coverage] }}
+			/>
+		);
+
+		expect(screen.getByText("40 / 40").querySelector("svg")).not.toBeInTheDocument();
 	});
 });
 
@@ -1043,6 +1194,7 @@ describe("MedDetailModal bottle package type", () => {
 	const bottleCoverage: Coverage = {
 		name: "Bottle Med",
 		medsLeft: 80,
+		stockFloor: 80,
 		daysLeft: 80,
 		depletionDate: "2024-06-01",
 		depletionTime: Date.now() + 80 * 86400000,
@@ -1078,6 +1230,22 @@ describe("MedDetailModal bottle package type", () => {
 
 		// Should show total capacity
 		expect(screen.getByText(/form\.totalCapacity/i)).toBeInTheDocument();
+	});
+
+	it.each([
+		{ packageType: "inhaler", label: "refill.puffsToAdd" },
+		{ packageType: "injection", label: "refill.injectionsToAdd" },
+	] as const)("labels the refill quantity by unit for $packageType", ({ packageType, label }) => {
+		render(
+			<MedDetailModal
+				{...bottleProps}
+				selectedMed={{ ...bottleProps.selectedMed, packageType }}
+				showRefillModal={true}
+			/>
+		);
+
+		expect(screen.getByText(label)).toBeInTheDocument();
+		expect(screen.queryByText("refill.pillsToAdd")).not.toBeInTheDocument();
 	});
 
 	it("shows pills-only refill modal for bottle type", () => {
@@ -1138,5 +1306,84 @@ describe("MedDetailModal bottle package type", () => {
 		// Should NOT show full blisters or partial blister labels
 		expect(screen.queryByText(/editStock\.fullBlisters/i)).not.toBeInTheDocument();
 		expect(screen.queryByText(/editStock\.partialBlisterPills/i)).not.toBeInTheDocument();
+	});
+});
+
+type RefillApi = ReturnType<typeof useRefill>;
+
+function RefillHarness({ med, apiRef }: { med: Medication; apiRef: { current: RefillApi | null } }) {
+	const refill = useRefill();
+	apiRef.current = refill;
+	return (
+		<MedDetailModal
+			{...defaultProps}
+			selectedMed={med}
+			showRefillModal={refill.showRefillModal}
+			usePrescriptionRefill={refill.usePrescriptionRefill}
+			onUsePrescriptionRefillChange={refill.setUsePrescriptionRefill}
+			refillPacks={refill.refillPacks}
+			onRefillPacksChange={refill.setRefillPacks}
+			onRefillPacksCap={refill.capRefillPacks}
+			refillError={refill.refillError}
+		/>
+	);
+}
+
+describe("MedDetailModal prescription refill cap", () => {
+	const prescriptionMed = (remaining: number): Medication => ({
+		...mockMedication,
+		prescriptionEnabled: true,
+		prescriptionAuthorizedRefills: 5,
+		prescriptionRemainingRefills: remaining,
+	});
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.spyOn(window.history, "pushState").mockImplementation(() => {});
+		vi.spyOn(window.history, "back").mockImplementation(() => {});
+	});
+
+	it("caps the packs through the automatic setter instead of the user edit handler", () => {
+		const onRefillPacksChange = vi.fn();
+		const onRefillPacksCap = vi.fn();
+
+		render(
+			<MedDetailModal
+				{...defaultProps}
+				selectedMed={prescriptionMed(2)}
+				showRefillModal={true}
+				usePrescriptionRefill={true}
+				refillPacks={4}
+				onRefillPacksChange={onRefillPacksChange}
+				onRefillPacksCap={onRefillPacksCap}
+			/>
+		);
+
+		expect(onRefillPacksCap).toHaveBeenCalledWith(2);
+		expect(onRefillPacksChange).not.toHaveBeenCalled();
+	});
+
+	it("keeps the unknown-outcome warning when the refreshed refills lower the cap", async () => {
+		const apiRef: { current: RefillApi | null } = { current: null };
+		const current = () => {
+			if (!apiRef.current) throw new Error("hook not rendered");
+			return apiRef.current;
+		};
+		(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
+
+		const { rerender } = render(<RefillHarness med={prescriptionMed(3)} apiRef={apiRef} />);
+		act(() => current().openRefillModal());
+		act(() => current().setUsePrescriptionRefill(true));
+		act(() => current().setRefillPacks(3));
+		await act(async () => {
+			await current().submitRefill(1, vi.fn().mockResolvedValue(true), true);
+		});
+		expect(screen.getByText("refill.errors.unknown")).toBeInTheDocument();
+
+		// The recovery reload reports fewer remaining refills than the pending pack count.
+		rerender(<RefillHarness med={prescriptionMed(1)} apiRef={apiRef} />);
+
+		expect(current().refillPacks).toBe(1);
+		expect(screen.getByText("refill.errors.unknown")).toBeInTheDocument();
 	});
 });

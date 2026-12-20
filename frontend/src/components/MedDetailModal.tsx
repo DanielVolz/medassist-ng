@@ -9,7 +9,7 @@
 /* biome-ignore-all lint/a11y/noLabelWithoutControl: modal uses label-styled wrappers with custom interactive rows */
 /* biome-ignore-all lint/style/noNestedTernary: stock/preview rendering keeps explicit branch mapping */
 
-import { ActionIcon } from "@mantine/core";
+import { ActionIcon, Alert } from "@mantine/core";
 import {
 	AlertTriangle,
 	Bell,
@@ -53,7 +53,7 @@ import {
 } from "../utils";
 import { getIntakeFrequencyText, getMedicationIntakes } from "../utils/intake-schedule";
 import { getLiquidCountUnitLabel } from "../utils/intake-units";
-import { getStockStatus } from "../utils/schedule";
+import { findMedCoverage, getCoverageStockFloor, getStockStatus } from "../utils/schedule";
 import { splitCurrentBlisterStock } from "../utils/stock";
 import { AsNeededIntakeHistory } from "./AsNeededIntakeHistory";
 import stepperClasses from "./FormNumberStepper.module.css";
@@ -143,11 +143,13 @@ export interface MedDetailModalProps {
 	// Refill state
 	refillPacks: number;
 	onRefillPacksChange: (value: number) => void;
+	onRefillPacksCap: (value: number) => void;
 	refillLoose: number;
 	onRefillLooseChange: (value: number) => void;
 	usePrescriptionRefill: boolean;
 	onUsePrescriptionRefillChange: (value: boolean) => void;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: RefillEntry[];
 	refillHistoryExpanded: boolean;
 	onRefillHistoryExpandedChange: (value: boolean) => void;
@@ -187,11 +189,13 @@ export function MedDetailModal({
 	asNeededHistoryRefreshVersion = 0,
 	refillPacks,
 	onRefillPacksChange,
+	onRefillPacksCap,
 	refillLoose,
 	onRefillLooseChange,
 	usePrescriptionRefill,
 	onUsePrescriptionRefillChange,
 	refillSaving,
+	refillError,
 	refillHistory,
 	refillHistoryExpanded,
 	onRefillHistoryExpandedChange,
@@ -260,6 +264,8 @@ export function MedDetailModal({
 		});
 	}, [showEditStockModal]);
 
+	// A refill and a stock correction share one in-flight lock, so neither opener works while either is saving.
+	const isStockMutationSaving = refillSaving || editStockSaving;
 	const remainingPrescriptionRefills = Math.max(0, Number(selectedMed?.prescriptionRemainingRefills) || 0);
 	const prescriptionPackCapEnabled = !isAmountBasedPackageType(selectedMed?.packageType) && usePrescriptionRefill;
 	const cappedRefillPacks = prescriptionPackCapEnabled
@@ -272,14 +278,14 @@ export function MedDetailModal({
 		if (!showRefillModal) return;
 		if (isAmountBasedPackageType(selectedMed.packageType) || !usePrescriptionRefill) return;
 		if (refillPacks <= remainingPrescriptionRefills) return;
-		onRefillPacksChange(remainingPrescriptionRefills);
+		onRefillPacksCap(remainingPrescriptionRefills);
 	}, [
 		selectedMed,
 		showRefillModal,
 		usePrescriptionRefill,
 		refillPacks,
 		remainingPrescriptionRefills,
-		onRefillPacksChange,
+		onRefillPacksCap,
 	]);
 
 	if (!selectedMed) return null;
@@ -291,6 +297,11 @@ export function MedDetailModal({
 		if (selectedMed.packageType === "injection") return value === 1 ? t("common.injection") : t("common.injections");
 		return value === 1 ? t("common.pill") : t("common.pills");
 	};
+	const getRefillQuantityLabel = () => {
+		if (selectedMed.packageType === "inhaler") return t("refill.puffsToAdd");
+		if (selectedMed.packageType === "injection") return t("refill.injectionsToAdd");
+		return t("refill.pillsToAdd");
+	};
 	const amountUnitLabel =
 		isLiquidContainerPackageType(selectedMed.packageType) || selectedMed.medicationForm === "liquid"
 			? t("form.packageAmountUnitMl")
@@ -300,7 +311,7 @@ export function MedDetailModal({
 	const hasRegularSchedule = scheduleIntakes.length > 0;
 	const hasAnyIntakeReminder = scheduleIntakes.some((intake) => intake.intakeRemindersEnabled === true);
 
-	const medCoverage = coverage.all.find((c) => c.name === getMedDisplayName(selectedMed));
+	const medCoverage = findMedCoverage(coverage.all, selectedMed);
 	const runsOutLabel = medCoverage
 		? formatDisplayDate(medCoverage.depletionTime ?? medCoverage.depletionDate, displayLocale, {
 				weekday: true,
@@ -318,12 +329,10 @@ export function MedDetailModal({
 		medCoverage && hasRegularSchedule ? getStockStatus(medCoverage.daysLeft, medCoverage.medsLeft, settings) : null;
 	const textClass = getValueToneClass(status?.className);
 	const stock = splitCurrentBlisterStock(currentStock, selectedMed.pillsPerBlister, selectedMed.looseTablets);
-	const currentFullBlisters = Math.max(0, stock.fullBlisters);
-	const currentPartialPills = Math.max(0, stock.openBlisterPills);
-	const currentLoosePills = Math.max(0, stock.loosePills);
+	// Loose blister pills are part of the stock, so they belong to the displayed total as well.
 	const stockDisplayTotal = isAmountBasedPackageType(selectedMed.packageType)
 		? stockDisplayCapacity
-		: Math.max(0, structuralMax);
+		: Math.max(0, structuralMax) + Math.max(0, selectedMed.looseTablets);
 	const packageCount = Math.max(1, Number(selectedMed.packCount) || 1);
 	const amountPerPackage = (() => {
 		const configured = Number(selectedMed.packageAmountValue ?? 0);
@@ -490,6 +499,14 @@ export function MedDetailModal({
 
 	const renderEditStockModal = () => {
 		if (!showEditStockModal) return null;
+		// The correction baseline, its prefill and the composition all use the same floored stock, so the
+		// displayed pieces add up to the total the inputs start from.
+		const currentTotal = getCoverageStockFloor(medCoverage, getMedTotal(selectedMed));
+		const correctionStock = splitCurrentBlisterStock(
+			currentTotal,
+			selectedMed.pillsPerBlister,
+			selectedMed.looseTablets
+		);
 		const isLiquidPackage = isLiquidContainerPackageType(selectedMed.packageType);
 		const liquidBottleCount = Math.max(1, editStockFullBlisters);
 		const liquidAmountPerBottle = Math.max(1, Number.isFinite(amountPerPackage) ? amountPerPackage : 1);
@@ -516,10 +533,10 @@ export function MedDetailModal({
 				{!isAmountBasedPackageType(selectedMed.packageType) && (
 					<p className={cx(classes["edit-stock-cap-info"], classes["edit-stock-live-breakdown"])}>
 						{t("editStock.currentComposition", {
-							fullBlisters: currentFullBlisters,
-							partialPills: currentPartialPills,
-							loosePills: currentLoosePills,
-							total: Math.max(0, currentStock),
+							fullBlisters: correctionStock.fullBlisters,
+							partialPills: correctionStock.openBlisterPills,
+							loosePills: correctionStock.loosePills,
+							total: currentTotal,
 						})}
 					</p>
 				)}
@@ -536,8 +553,6 @@ export function MedDetailModal({
 				)}
 
 				{(() => {
-					const dbTotal = getMedTotal(selectedMed);
-					const currentTotal = medCoverage ? Math.round(medCoverage.medsLeft) : dbTotal;
 					const isBottle = isAmountBasedPackageType(selectedMed.packageType);
 					const enteredTotal = isLiquidPackage
 						? Math.min(liquidCapacity, editStockPartialBlisterPills)
@@ -1239,7 +1254,7 @@ export function MedDetailModal({
 					<AppButton type="button" tone="secondary" onClick={onClose}>
 						{t("common.close")}
 					</AppButton>
-					<AppButton type="button" tone="success" onClick={onOpenRefillModal}>
+					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={isStockMutationSaving}>
 						{t("refill.button")}
 					</AppButton>
 					{onOpenMedicationEdit && (
@@ -1262,6 +1277,7 @@ export function MedDetailModal({
 								size="input-sm"
 								variant="filled"
 								onClick={onOpenEditStockModal}
+								disabled={isStockMutationSaving}
 								aria-label={t("editStock.buttonLabel")}
 							>
 								<FilePenLine size={18} aria-hidden="true" />
@@ -1349,7 +1365,7 @@ export function MedDetailModal({
 							</label>
 						) : (
 							<label>
-								{t("refill.pillsToAdd")}
+								{getRefillQuantityLabel()}
 								{renderRefillStepperInput({
 									value: refillLoose,
 									min: 0,
@@ -1389,6 +1405,12 @@ export function MedDetailModal({
 							</div>
 						)}
 					</div>
+
+					{refillError && (
+						<Alert className={classes["refill-error"]} color="red">
+							{refillError}
+						</Alert>
+					)}
 
 					<AppModalFooter>
 						<AppButton type="button" tone="secondary" onClick={onCloseRefillModal}>

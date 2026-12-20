@@ -597,8 +597,15 @@
   "refill": {
     "saveFirst": "Salve o medicamento primeiro para permitir o reabastecimento",
     "title": "Reabastecer",
+    "errors": {
+      "failed": "Não foi possível guardar o reabastecimento. Tente novamente.",
+      "unknown": "Não foi possível confirmar o reabastecimento, por isso não é claro se foi guardado. Verifique a reserva e o histórico de recarga deste medicamento antes de tentar novamente, para não registar o reabastecimento duas vezes.",
+      "conflict": "O medicamento foi alterado ou não restam reabastecimentos da receita. Recarregue e tente novamente."
+    },
     "packs": "Caixas para adicionar",
     "pillsToAdd": "Comprimidos para adicionar",
+    "puffsToAdd": "Inalações a adicionar",
+    "injectionsToAdd": "Injeções a adicionar",
     "loosePills": "Comprimidos soltos para adicionar",
     "pillsPerPack": "1 pacote = {{count}} comprimidos",
     "addToStock": "Adicionar à reserva",

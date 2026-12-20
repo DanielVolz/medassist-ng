@@ -667,6 +667,10 @@ h3 .notes-icon.notes-icon-static {
 	color: var(--text-secondary);
 }
 
+.refill-error {
+	margin-bottom: 1.5rem;
+}
+
 .refill-form {
 	display: flex;
 	flex-direction: column;

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
-import type { Coverage, FormState, Medication, RefillEntry } from "../types";
+import { useFeedback } from "../context/FeedbackContext";
+import type { Coverage, Medication, RefillEntry } from "../types";
 import {
 	getMedTotal,
 	getPackageSize,
@@ -10,7 +12,23 @@ import {
 	isPackageAmountPackageType,
 	isTubePackageType,
 } from "../types";
+import { log } from "../utils/logger";
+import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
 import { useModalHistory } from "./useModalHistory";
+
+// A server error status does not establish that the refill was rolled back. The backend commits the refill
+// transaction before it builds and serializes the response, so a 500 can leave the refill stored, and a
+// gateway status from the /api proxy (502, 503, 504, or a vendor code such as 524) says nothing about whether
+// the backend committed it before the response was lost or timed out. The refill route rejects validation
+// (400), missing medication (404) and conflict (409) cases before it writes anything, so 4xx stays a
+// definite failure.
+const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 599;
+
+function getErrorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+type ReloadMedications = (options?: { silent?: boolean }) => Promise<void>;
 
 export interface UseRefillReturn {
 	// Refill state
@@ -18,11 +36,13 @@ export interface UseRefillReturn {
 	setShowRefillModal: React.Dispatch<React.SetStateAction<boolean>>;
 	refillPacks: number;
 	setRefillPacks: React.Dispatch<React.SetStateAction<number>>;
+	capRefillPacks: (value: number) => void;
 	refillLoose: number;
 	setRefillLoose: React.Dispatch<React.SetStateAction<number>>;
 	usePrescriptionRefill: boolean;
 	setUsePrescriptionRefill: React.Dispatch<React.SetStateAction<boolean>>;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: RefillEntry[];
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
@@ -42,14 +62,8 @@ export interface UseRefillReturn {
 	// Actions
 	clearRefillState: () => void;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (
-		medId: number,
-		editingId: number | null,
-		setForm: React.Dispatch<React.SetStateAction<FormState>>,
-		loadMeds: () => void,
-		usePrescription?: boolean
-	) => Promise<void>;
-	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: ReloadMedications, usePrescription?: boolean) => Promise<void>;
+	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;
@@ -58,14 +72,28 @@ export interface UseRefillReturn {
 
 export function useRefill(): UseRefillReturn {
 	const { authFetch } = useAuth();
+	const { t } = useTranslation();
+	const { showFeedback } = useFeedback();
 	// Refill state
 	const [showRefillModal, setShowRefillModal] = useState(false);
-	const [refillPacks, setRefillPacks] = useState(1);
-	const [refillLoose, setRefillLoose] = useState(0);
-	const [usePrescriptionRefill, setUsePrescriptionRefill] = useState(false);
+	const [refillPacks, setRefillPacksValue] = useState(1);
+	const [refillLoose, setRefillLooseValue] = useState(0);
+	const [usePrescriptionRefill, setUsePrescriptionRefillValue] = useState(false);
 	const [refillSaving, setRefillSaving] = useState(false);
+	const [refillError, setRefillError] = useState<string | null>(null);
 	const [refillHistory, setRefillHistory] = useState<RefillEntry[]>([]);
 	const [refillHistoryExpanded, setRefillHistoryExpanded] = useState(false);
+	// A stock mutation (refill or correction) holds the one shared lock from sending until the request has
+	// settled, even when its dialog is dismissed meanwhile. Neither dialog can be opened and neither mutation
+	// can be sent while the lock is held, so a response can never reach a newer dialog session and a
+	// correction can never be computed from a stock baseline that a pending refill is about to change. The lock
+	// stores its owner's token so that a request that outlives an identity switch cannot release a lock that a
+	// newer submission now holds.
+	const lockTokenRef = useRef(0);
+	const mutationLockRef = useRef<number | null>(null);
+	// Mirrors of the dialog visibility for responses that arrive after the dialog was dismissed.
+	const showRefillModalRef = useRef(false);
+	const showEditStockModalRef = useRef(false);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
@@ -75,14 +103,38 @@ export function useRefill(): UseRefillReturn {
 	const [editStockSaving, setEditStockSaving] = useState(false);
 	const [editStockMedication, setEditStockMedication] = useState<Medication | null>(null);
 
-	const resetRefillForm = useCallback(() => {
-		setRefillPacks(1);
-		setRefillLoose(0);
-		setUsePrescriptionRefill(false);
-		setRefillSaving(false);
+	// Editing the form invalidates a previously reported failure.
+	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback((value) => {
+		setRefillError(null);
+		setRefillPacksValue(value);
+	}, []);
+	const setRefillLoose: UseRefillReturn["setRefillLoose"] = useCallback((value) => {
+		setRefillError(null);
+		setRefillLooseValue(value);
+	}, []);
+	// Automatic limiting to the remaining prescription refills is not a user edit, so it must keep a
+	// reported failure (for example an unknown outcome) visible.
+	const capRefillPacks: UseRefillReturn["capRefillPacks"] = useCallback((value) => {
+		setRefillPacksValue(value);
+	}, []);
+	const setUsePrescriptionRefill: UseRefillReturn["setUsePrescriptionRefill"] = useCallback((value) => {
+		setRefillError(null);
+		setUsePrescriptionRefillValue(value);
 	}, []);
 
+	const resetRefillForm = useCallback(() => {
+		setRefillPacksValue(1);
+		setRefillLooseValue(0);
+		setUsePrescriptionRefillValue(false);
+		setRefillError(null);
+	}, []);
+
+	// Identity switch or logout: the new identity must never be blocked by, or receive the result of, a request
+	// of the previous one.
 	const clearRefillState = useCallback(() => {
+		mutationLockRef.current = null;
+		setRefillSaving(false);
+		setEditStockSaving(false);
 		setShowRefillModal(false);
 		resetRefillForm();
 		setRefillHistory([]);
@@ -91,7 +143,6 @@ export function useRefill(): UseRefillReturn {
 		setEditStockFullBlisters(0);
 		setEditStockPartialBlisterPills(0);
 		setEditStockLoosePills(0);
-		setEditStockSaving(false);
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
 
@@ -115,6 +166,7 @@ export function useRefill(): UseRefillReturn {
 
 	const dismissRefillModal = useCallback(() => {
 		setShowRefillModal(false);
+		setRefillError(null);
 	}, []);
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
 	const dismissEditStockModal = useCallback(() => {
@@ -124,63 +176,95 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a refill
 	const submitRefill = useCallback(
-		async (
-			medId: number,
-			editingId: number | null,
-			setForm: React.Dispatch<React.SetStateAction<FormState>>,
-			loadMeds: () => void,
-			usePrescription: boolean = false
-		) => {
-			if (refillPacks < 1 && refillLoose < 1) return;
+		async (medId: number, loadMeds: ReloadMedications, usePrescription: boolean = false) => {
+			if ((refillPacks < 1 && refillLoose < 1) || mutationLockRef.current !== null) return;
+			lockTokenRef.current += 1;
+			const token = lockTokenRef.current;
+			mutationLockRef.current = token;
+			// Both are false once the state was cleared (identity switch) while the request was pending. Only the
+			// dialog itself is gone after a dismissal, which the user must still hear about.
+			const ownsLock = () => mutationLockRef.current === token;
+			const isDialogLive = () => ownsLock() && showRefillModalRef.current;
+			// A live dialog shows the failure inline because it covers the global feedback stack. A dismissed
+			// dialog has no place to show it, so the global feedback does.
+			const reportFailure = (message: string) => {
+				if (isDialogLive()) {
+					setRefillError(message);
+					return;
+				}
+				if (ownsLock()) showFeedback({ message, tone: "error" });
+			};
 			setRefillSaving(true);
+			setRefillError(null);
 			try {
-				const res = await authFetch(`/api/medications/${medId}/refill`, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						packsAdded: refillPacks,
-						loosePillsAdded: refillLoose,
-						quantityAdded: refillLoose,
-						usePrescription,
-					}),
-				});
-				if (res.ok) {
-					const data = await res.json();
-					// Update form values if we're in edit mode
-					if (editingId === medId && data.newStock) {
-						setForm((f) => ({
-							...f,
-							packCount: String(data.newStock.packCount),
-							looseTablets: String(data.newStock.looseTablets),
-							prescriptionRemainingRefills:
-								data.prescription?.remainingRefills != null
-									? String(data.prescription.remainingRefills)
-									: f.prescriptionRemainingRefills,
-						}));
+				let res: Response | null = null;
+				try {
+					res = await authFetch(`/api/medications/${medId}/refill`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							packsAdded: refillPacks,
+							loosePillsAdded: refillLoose,
+							quantityAdded: refillLoose,
+							usePrescription,
+						}),
+					});
+				} catch (error) {
+					log.warn("[useRefill] refill request failed", { medicationId: medId, error: getErrorMessage(error) });
+					// Handled below: a lost response leaves the outcome unknown.
+				}
+				if (res === null || isUnknownOutcomeStatus(res.status)) {
+					if (res !== null) {
+						log.warn("[useRefill] refill request ended with an unknown outcome", {
+							medicationId: medId,
+							status: res.status,
+						});
 					}
-					// Reset refill form
-					setRefillPacks(1);
-					setRefillLoose(0);
-					setUsePrescriptionRefill(false);
+					// The request may have been stored, and the endpoint has no idempotency key, so nothing is
+					// retried. The user hears about the unknown outcome right away. The lock is still held until the
+					// silent reload has finished, so a correction can never be computed from the stock from before a
+					// refill that was stored after all. The reload says nothing about the result.
+					reportFailure(t("refill.errors.unknown"));
+					await loadMeds({ silent: true });
+					return;
+				}
+				if (!res.ok) {
+					log.warn("[useRefill] refill request rejected", { medicationId: medId, status: res.status });
+					// 409 means the medication or its prescription refills changed; the user must reload.
+					reportFailure(t(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed"));
+					return;
+				}
+				// Reload medications to get updated stock. The lock is held until the reload has finished, so a
+				// correction can never be computed from the stock from before this refill.
+				const stockReloaded = loadMeds();
+				// A dismissed dialog leaves nothing to close, and its refill history may belong to another
+				// medication by now.
+				if (isDialogLive()) {
+					resetRefillForm();
 					closeRefillModal();
-					// Reload medications to get updated stock
-					loadMeds();
 					// Reload refill history
 					await loadRefillHistory(medId);
 				}
-			} catch {
-				// ignore
+				await stockReloaded;
+			} finally {
+				if (mutationLockRef.current === token) {
+					mutationLockRef.current = null;
+					setRefillSaving(false);
+				}
 			}
-			setRefillSaving(false);
 		},
-		[authFetch, refillPacks, refillLoose, closeRefillModal, loadRefillHistory]
+		[authFetch, refillPacks, refillLoose, resetRefillForm, closeRefillModal, loadRefillHistory, showFeedback, t]
 	);
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
 	const submitStockCorrection = useCallback(
-		async (medId: number, selectedMed: Medication, loadMeds: () => void) => {
-			if (!selectedMed) return;
+		async (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => {
+			if (!selectedMed || mutationLockRef.current !== null) return;
+			lockTokenRef.current += 1;
+			const token = lockTokenRef.current;
+			mutationLockRef.current = token;
 			setEditStockSaving(true);
+			let isStored = false;
 			try {
 				const isTubePackage = isTubePackageType(selectedMed.packageType);
 				const isLiquidPackage = isLiquidContainerPackageType(selectedMed.packageType);
@@ -296,33 +380,46 @@ export function useRefill(): UseRefillReturn {
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(patchBody),
 				});
-				if (res.ok) {
-					closeEditStockModal();
-					// Reload medications to get updated stock
-					loadMeds();
+				if (!res.ok) {
+					log.warn("[useRefill] stock correction request rejected", { medicationId: medId, status: res.status });
+					return;
 				}
-			} catch {
-				// ignore
+				isStored = true;
+				// A dialog dismissed meanwhile has nothing left to close.
+				if (mutationLockRef.current === token && showEditStockModalRef.current) closeEditStockModal();
+				// The lock covers the reload so the dialog cannot reopen with the stock from before the correction.
+				await loadMeds();
+			} catch (error) {
+				// A failed correction keeps the dialog open so it can be retried.
+				log.warn(
+					isStored ? "[useRefill] reload after stock correction failed" : "[useRefill] stock correction request failed",
+					{ medicationId: medId, error: getErrorMessage(error) }
+				);
+			} finally {
+				if (mutationLockRef.current === token) {
+					mutationLockRef.current = null;
+					setEditStockSaving(false);
+				}
 			}
-			setEditStockSaving(false);
 		},
 		[authFetch, editStockFullBlisters, editStockPartialBlisterPills, editStockLoosePills, closeEditStockModal]
 	);
 
 	const openRefillModal = useCallback(() => {
+		if (mutationLockRef.current !== null) return;
 		resetRefillForm();
 		setShowRefillModal(true);
 	}, [resetRefillForm]);
 
 	const openEditStockModal = useCallback((selectedMed: Medication, coverage: { all: Coverage[] }) => {
-		if (!selectedMed) return;
+		if (!selectedMed || mutationLockRef.current !== null) return;
 		setEditStockMedication(selectedMed);
 		const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
 		const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);
 		// Get current stock from coverage (after consumption)
-		const medCoverage = coverage.all.find((c) => c.name === selectedMed.name);
+		const medCoverage = findMedCoverage(coverage.all, selectedMed);
 		const dbTotal = getMedTotal(selectedMed);
-		const currentStock = Math.max(0, medCoverage ? Math.round(medCoverage.medsLeft) : dbTotal);
+		const currentStock = getCoverageStockFloor(medCoverage, dbTotal);
 
 		// Bottle correction uses only total pills input.
 		// For blister, keep loose pills separated from sealed blister/partial counts.
@@ -338,12 +435,29 @@ export function useRefill(): UseRefillReturn {
 		}
 		const partialPills = isAmountPackage ? Math.max(0, currentStock) : sealedPills % selectedMed.pillsPerBlister;
 
-		// Pre-fill with current values
+		// Pre-fill with current values. Stock is counted in whole units (the backend floors everywhere), so a
+		// remainder below one unit is treated as empty and the prefill shows the floored 0.
 		setEditStockFullBlisters(fullBlisters);
 		setEditStockPartialBlisterPills(partialPills);
 		setEditStockLoosePills(isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose);
 		setShowEditStockModal(true);
 	}, []);
+
+	// Logout unmounts the provider instead of switching identity. A request that settles afterwards must not
+	// find its lock, so it neither reports to the surviving feedback stack nor updates this unmounted hook.
+	useEffect(() => {
+		return () => {
+			mutationLockRef.current = null;
+		};
+	}, []);
+
+	useEffect(() => {
+		showRefillModalRef.current = showRefillModal;
+	}, [showRefillModal]);
+
+	useEffect(() => {
+		showEditStockModalRef.current = showEditStockModal;
+	}, [showEditStockModal]);
 
 	useEffect(() => {
 		if (!showEditStockModal) {
@@ -357,11 +471,13 @@ export function useRefill(): UseRefillReturn {
 		setShowRefillModal,
 		refillPacks,
 		setRefillPacks,
+		capRefillPacks,
 		refillLoose,
 		setRefillLoose,
 		usePrescriptionRefill,
 		setUsePrescriptionRefill,
 		refillSaving,
+		refillError,
 		refillHistory,
 		refillHistoryExpanded,
 		setRefillHistoryExpanded,

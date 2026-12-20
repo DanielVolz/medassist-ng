@@ -10,7 +10,7 @@ import { useMedications } from "../hooks/useMedications";
 import { useRefill } from "../hooks/useRefill";
 import { useSettings } from "../hooks/useSettings";
 import { useShare } from "../hooks/useShare";
-import type { Coverage, FormState, Medication, ScheduleEvent, StockThresholds } from "../types";
+import type { Coverage, Medication, ScheduleEvent, StockThresholds } from "../types";
 import { getSystemLocale, setDefaultFormattingTimezone } from "../utils/formatters";
 import { settingsChanged as hasSettingsChanged } from "../utils/settings";
 import { ShareContextProvider } from "./ShareContext";
@@ -139,11 +139,13 @@ export interface AppContextValue {
 	setShowRefillModal: React.Dispatch<React.SetStateAction<boolean>>;
 	refillPacks: number;
 	setRefillPacks: React.Dispatch<React.SetStateAction<number>>;
+	capRefillPacks: (value: number) => void;
 	refillLoose: number;
 	setRefillLoose: React.Dispatch<React.SetStateAction<number>>;
 	usePrescriptionRefill: boolean;
 	setUsePrescriptionRefill: React.Dispatch<React.SetStateAction<boolean>>;
 	refillSaving: boolean;
+	refillError: string | null;
 	refillHistory: ReturnType<typeof useRefill>["refillHistory"];
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
@@ -160,12 +162,14 @@ export interface AppContextValue {
 	loadRefillHistory: (medId: number) => Promise<void>;
 	submitRefill: (
 		medId: number,
-		editingId: number | null,
-		setForm: React.Dispatch<React.SetStateAction<FormState>>,
-		loadMeds: () => void,
+		loadMeds: (options?: { silent?: boolean }) => Promise<void>,
 		usePrescription?: boolean
 	) => Promise<void>;
-	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;
+	submitStockCorrection: (
+		medId: number,
+		selectedMed: Medication,
+		loadMeds: (options?: { silent?: boolean }) => Promise<void>
+	) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;
@@ -529,11 +533,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 			setShowRefillModal: refill.setShowRefillModal,
 			refillPacks: refill.refillPacks,
 			setRefillPacks: refill.setRefillPacks,
+			capRefillPacks: refill.capRefillPacks,
 			refillLoose: refill.refillLoose,
 			setRefillLoose: refill.setRefillLoose,
 			usePrescriptionRefill: refill.usePrescriptionRefill,
 			setUsePrescriptionRefill: refill.setUsePrescriptionRefill,
 			refillSaving: refill.refillSaving,
+			refillError: refill.refillError,
 			refillHistory: refill.refillHistory,
 			refillHistoryExpanded: refill.refillHistoryExpanded,
 			setRefillHistoryExpanded: refill.setRefillHistoryExpanded,

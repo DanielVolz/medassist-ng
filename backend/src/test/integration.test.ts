@@ -458,6 +458,136 @@ describe("Integration Tests", () => {
 		);
 
 		it.each([
+			["both taken", "taken", "canonical note", "canonical note"],
+			["both skipped", "skipped", "canonical note", "canonical note"],
+			["both taken, only the legacy row has a note", "taken", null, "legacy note"],
+			["both skipped, only the legacy row has a note", "skipped", null, "legacy note"],
+		] as const)(
+			"should keep the canonical row when a legacy sibling with the lower id is in the same state: %s",
+			async (_title, state, canonicalNote, expectedNote) => {
+				const originalTimezone = process.env.TZ;
+				process.env.TZ = "Europe/Berlin";
+				try {
+					const createRes = await app.inject({
+						method: "POST",
+						url: "/medications",
+						payload: {
+							name: "Same State Med",
+							packCount: 1,
+							blistersPerPack: 1,
+							pillsPerBlister: 10,
+							blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+						},
+					});
+					const medId = createRes.json().id;
+					const insertRow = async (doseId: string, takenAt: number, markedBy: string, note: string | null) => {
+						const inserted = await testClient.execute({
+							sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (999999999, ?, ?, ?, 'manual', ?) RETURNING id",
+							args: [doseId, state === "skipped" ? 1 : 0, takenAt, markedBy],
+						});
+						const rowId = Number(inserted.rows[0].id);
+						if (note !== null) {
+							await testClient.execute({
+								sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, ?)",
+								args: [rowId, medId, note],
+							});
+						}
+						return rowId;
+					};
+					await insertRow(
+						`${medId}-0-${new Date(2025, 9, 17).getTime()}`,
+						1_700_000_000,
+						"legacy person",
+						"legacy note"
+					);
+					const canonicalRowId = await insertRow(
+						`${medId}-0-${Date.UTC(2025, 9, 17)}`,
+						1_760_000_000,
+						"canonical person",
+						canonicalNote
+					);
+
+					const response = await app.inject({
+						method: "PUT",
+						url: `/medications/${medId}`,
+						payload: {
+							name: "Same State Med",
+							blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }],
+						},
+					});
+
+					expect(response.statusCode, response.body).toBe(200);
+					const rows = await testClient.execute({
+						sql: "SELECT d.id, d.dose_id, d.dismissed, d.taken_at, d.marked_by, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ?",
+						args: [`${medId}-%`],
+					});
+					expect(rows.rows).toHaveLength(1);
+					expect(Number(rows.rows[0].id)).toBe(canonicalRowId);
+					expect(rows.rows[0].dose_id).toBe(`${medId}-0-${Date.UTC(2025, 9, 18)}`);
+					expect(Number(rows.rows[0].dismissed)).toBe(state === "skipped" ? 1 : 0);
+					expect(Number(rows.rows[0].taken_at)).toBe(1_760_000_000);
+					expect(rows.rows[0].marked_by).toBe("canonical person");
+					expect(rows.rows[0].note).toBe(expectedNote);
+				} finally {
+					if (originalTimezone === undefined) delete process.env.TZ;
+					else process.env.TZ = originalTimezone;
+				}
+			}
+		);
+
+		it("should migrate a lone legacy row with its own metadata and journal", async () => {
+			const originalTimezone = process.env.TZ;
+			process.env.TZ = "Europe/Berlin";
+			try {
+				const createRes = await app.inject({
+					method: "POST",
+					url: "/medications",
+					payload: {
+						name: "Legacy Only Med",
+						packCount: 1,
+						blistersPerPack: 1,
+						pillsPerBlister: 10,
+						blisters: [{ usage: 1, every: 7, start: "2025-10-17T08:00:00" }],
+					},
+				});
+				const medId = createRes.json().id;
+				const inserted = await testClient.execute({
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source, marked_by) VALUES (999999999, ?, 0, 1700000000, 'manual', 'legacy person') RETURNING id",
+					args: [`${medId}-0-${new Date(2025, 9, 17).getTime()}`],
+				});
+				const rowId = Number(inserted.rows[0].id);
+				await testClient.execute({
+					sql: "INSERT INTO intake_journal (user_id, dose_tracking_id, medication_id, scheduled_for, note) VALUES (999999999, ?, ?, 1760000000, 'legacy note')",
+					args: [rowId, medId],
+				});
+
+				const response = await app.inject({
+					method: "PUT",
+					url: `/medications/${medId}`,
+					payload: {
+						name: "Legacy Only Med",
+						blisters: [{ usage: 1, every: 7, start: "2025-10-18T08:00:00" }],
+					},
+				});
+
+				expect(response.statusCode, response.body).toBe(200);
+				const rows = await testClient.execute({
+					sql: "SELECT d.id, d.dose_id, d.taken_at, d.marked_by, j.note FROM dose_tracking d LEFT JOIN intake_journal j ON j.dose_tracking_id = d.id WHERE d.dose_id LIKE ?",
+					args: [`${medId}-%`],
+				});
+				expect(rows.rows).toHaveLength(1);
+				expect(Number(rows.rows[0].id)).toBe(rowId);
+				expect(rows.rows[0].dose_id).toBe(`${medId}-0-${Date.UTC(2025, 9, 18)}`);
+				expect(Number(rows.rows[0].taken_at)).toBe(1_700_000_000);
+				expect(rows.rows[0].marked_by).toBe("legacy person");
+				expect(rows.rows[0].note).toBe("legacy note");
+			} finally {
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			}
+		});
+
+		it.each([
 			[
 				"two rows of one day migrating to the same target",
 				[

@@ -65,25 +65,32 @@ type DoseMigration = {
 
 /**
  * Several rows of one dose (for example a legacy and a canonical row of the same day) can move to the same
- * target ID. Keeps one migration per target, preferring a taken row over a skipped one and the oldest row on
- * ties. The other rows of the target are listed on the winner so the caller can decide the whole group at once.
+ * target ID. Keeps one migration per target, chosen by the effective-row rule used everywhere else: a taken row
+ * beats a skipped one, then the canonical-ID row beats a legacy sibling, then the oldest row. The other rows of
+ * the target are listed on the winner so the caller can decide the whole group at once.
  */
 function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRowIds">>): DoseMigration[] {
-	const winnerByTarget = new Map<string, Omit<DoseMigration, "duplicateRowIds">>();
+	const migrationsByTarget = new Map<string, Array<Omit<DoseMigration, "duplicateRowIds">>>();
 	for (const migration of migrations) {
-		const winner = winnerByTarget.get(migration.newDoseId);
-		const migrationWins =
-			!winner ||
-			Number(migration.dose.dismissed) < Number(winner.dose.dismissed) ||
-			(migration.dose.dismissed === winner.dose.dismissed && migration.dose.id < winner.dose.id);
-		if (migrationWins) winnerByTarget.set(migration.newDoseId, migration);
+		const targetMigrations = migrationsByTarget.get(migration.newDoseId) ?? [];
+		targetMigrations.push(migration);
+		migrationsByTarget.set(migration.newDoseId, targetMigrations);
 	}
-	return [...winnerByTarget.values()].map((winner) => ({
-		...winner,
-		duplicateRowIds: migrations
-			.filter((migration) => migration.newDoseId === winner.newDoseId && migration.dose.id !== winner.dose.id)
-			.map((migration) => migration.dose.id),
-	}));
+	return [...migrationsByTarget.values()].flatMap((targetMigrations) => {
+		const candidates = [...targetMigrations]
+			.sort((a, b) => a.dose.id - b.dose.id)
+			.map((migration) => ({ doseId: migration.dose.doseId, dismissed: migration.dose.dismissed, migration }));
+		const winner = pickEffectiveDoseRow(candidates)?.migration;
+		if (!winner) return [];
+		return [
+			{
+				...winner,
+				duplicateRowIds: targetMigrations
+					.filter((migration) => migration.dose.id !== winner.dose.id)
+					.map((migration) => migration.dose.id),
+			},
+		];
+	});
 }
 
 // New intake schema with per-intake takenBy

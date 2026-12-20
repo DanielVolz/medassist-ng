@@ -113,24 +113,34 @@ async function readDoseRows(): Promise<Array<{ doseId: string; dismissed: boolea
 	}));
 }
 
-type RecordedRead = { sql: string; args: unknown[] };
+/** The WHERE clause and bound arguments of a SELECT on dose_tracking; the projected columns do not matter. */
+type DoseTrackingRead = { where: string; args: unknown[] };
 
-/** The SELECT statements that read dose_tracking rows, with their bound arguments. */
-function recordDoseTrackingReads(): RecordedRead[] {
-	const reads: RecordedRead[] = [];
+/** The SELECT statements that read dose_tracking rows. */
+function recordDoseTrackingReads(): DoseTrackingRead[] {
+	const reads: DoseTrackingRead[] = [];
 	const execute = testClient.execute.bind(testClient);
 	vi.spyOn(testClient, "execute").mockImplementation((...args: unknown[]) => {
-		const statement = args[0] as RecordedRead;
+		const statement = args[0] as { sql: string; args: unknown[] };
 		if (/^select .* from "dose_tracking"/i.test(statement.sql)) {
-			reads.push({ sql: statement.sql, args: statement.args });
+			reads.push({ where: statement.sql.slice(statement.sql.indexOf(" where ") + 1), args: statement.args });
 		}
 		return execute(...(args as Parameters<typeof execute>));
 	});
 	return reads;
 }
 
-const readsAllHistoryOfUser = (read: RecordedRead) =>
-	!read.sql.includes('"dismissed"') && !read.sql.includes('"dose_id" in');
+/** Stock reads taken doses only: the predicate is `dismissed = false`, not merely a selected column. */
+const stockRead: DoseTrackingRead = {
+	where: 'where ("dose_tracking"."user_id" = ? and "dose_tracking"."dismissed" = ?)',
+	args: [USER_ID, 0],
+};
+
+/** The handled-dose read is bounded to the candidates' rows, taken or skipped, by `dose_id in (...)`. */
+const candidateRead = (...doseIds: string[]): DoseTrackingRead => ({
+	where: `where ("dose_tracking"."user_id" = ? and "dose_tracking"."dose_id" in (${doseIds.map(() => "?").join(", ")}))`,
+	args: [USER_ID, ...doseIds],
+});
 
 function createLogger() {
 	return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -274,11 +284,8 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 
 				await runCheck({ timezone: "UTC" });
 
-				expect(reads.filter((read) => read.sql.includes('"dose_id" in')).map((read) => read.args)).toEqual([
-					[USER_ID, canonicalDoseId(20)],
-				]);
-				expect(reads.filter((read) => read.sql.includes('"dismissed"'))).toHaveLength(1);
-				expect(reads.filter(readsAllHistoryOfUser)).toEqual([]);
+				// Candidates first, then stock; no other read of the user's rows.
+				expect(reads).toEqual([candidateRead(canonicalDoseId(20)), stockRead]);
 				expect((await readDoseRows()).filter((row) => row.takenSource === "automatic")).toEqual([
 					{ doseId: canonicalDoseId(20), dismissed: false, takenSource: "automatic" },
 				]);
@@ -436,11 +443,8 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 
 				await runCheck({ ...pushSettings, timezone: "UTC" });
 
-				expect(reads.filter((read) => read.sql.includes('"dose_id" in')).map((read) => read.args)).toEqual([
-					[USER_ID, canonicalDoseId(20)],
-				]);
-				expect(reads.filter((read) => read.sql.includes('"dismissed"'))).toHaveLength(1);
-				expect(reads.filter(readsAllHistoryOfUser)).toEqual([]);
+				// Stock first, then the candidates right before suppression; no other read of the user's rows.
+				expect(reads).toEqual([stockRead, candidateRead(canonicalDoseId(20))]);
 				expect(sendPushNotificationMock).not.toHaveBeenCalled();
 			});
 
@@ -455,7 +459,7 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 
 				await runCheck({ ...pushSettings, skipRemindersForTakenDoses: false, timezone: "UTC" });
 
-				expect(reads.filter((read) => read.sql.includes('"dose_id" in'))).toEqual([]);
+				expect(reads).toEqual([stockRead]);
 				expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
 			});
 		});

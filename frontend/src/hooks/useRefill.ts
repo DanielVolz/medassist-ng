@@ -14,6 +14,7 @@ import {
 } from "../types";
 import { log } from "../utils/logger";
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
+import type { LoadMedications } from "./useMedications";
 import { useModalHistory } from "./useModalHistory";
 
 // A server error status does not establish that the refill was rolled back. The backend commits the refill
@@ -27,8 +28,6 @@ const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 59
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
-
-type ReloadMedications = (options?: { silent?: boolean }) => Promise<void>;
 
 export interface UseRefillReturn {
 	// Refill state
@@ -62,15 +61,21 @@ export interface UseRefillReturn {
 	// Actions
 	clearRefillState: () => void;
 	loadRefillHistory: (medId: number) => Promise<void>;
-	submitRefill: (medId: number, loadMeds: ReloadMedications, usePrescription?: boolean) => Promise<void>;
-	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => Promise<void>;
+	submitRefill: (medId: number, loadMeds: LoadMedications, usePrescription?: boolean) => Promise<void>;
+	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: LoadMedications) => Promise<void>;
 	openRefillModal: () => void;
 	closeRefillModal: () => void;
 	openEditStockModal: (selectedMed: Medication, coverage: { all: Coverage[] }) => void;
 	closeEditStockModal: () => void;
 }
 
-export function useRefill(): UseRefillReturn {
+export interface UseRefillOptions {
+	// The newest medication load failed, so the stock in `meds` may be outdated. Neither dialog opens meanwhile:
+	// a correction computed from an old baseline could overwrite the real stock, and a refill would show it.
+	refreshFailed?: boolean;
+}
+
+export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): UseRefillReturn {
 	const { authFetch } = useAuth();
 	const { t } = useTranslation();
 	const { showFeedback } = useFeedback();
@@ -176,7 +181,7 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a refill
 	const submitRefill = useCallback(
-		async (medId: number, loadMeds: ReloadMedications, usePrescription: boolean = false) => {
+		async (medId: number, loadMeds: LoadMedications, usePrescription: boolean = false) => {
 			if ((refillPacks < 1 && refillLoose < 1) || mutationLockRef.current !== null) return;
 			lockTokenRef.current += 1;
 			const token = lockTokenRef.current;
@@ -258,7 +263,7 @@ export function useRefill(): UseRefillReturn {
 
 	// Submit a stock correction - user says how many pills they have RIGHT NOW
 	const submitStockCorrection = useCallback(
-		async (medId: number, selectedMed: Medication, loadMeds: ReloadMedications) => {
+		async (medId: number, selectedMed: Medication, loadMeds: LoadMedications) => {
 			if (!selectedMed || mutationLockRef.current !== null) return;
 			lockTokenRef.current += 1;
 			const token = lockTokenRef.current;
@@ -406,42 +411,45 @@ export function useRefill(): UseRefillReturn {
 	);
 
 	const openRefillModal = useCallback(() => {
-		if (mutationLockRef.current !== null) return;
+		if (mutationLockRef.current !== null || refreshFailed) return;
 		resetRefillForm();
 		setShowRefillModal(true);
-	}, [resetRefillForm]);
+	}, [resetRefillForm, refreshFailed]);
 
-	const openEditStockModal = useCallback((selectedMed: Medication, coverage: { all: Coverage[] }) => {
-		if (!selectedMed || mutationLockRef.current !== null) return;
-		setEditStockMedication(selectedMed);
-		const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
-		const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);
-		// Get current stock from coverage (after consumption)
-		const medCoverage = findMedCoverage(coverage.all, selectedMed);
-		const dbTotal = getMedTotal(selectedMed);
-		const currentStock = getCoverageStockFloor(medCoverage, dbTotal);
+	const openEditStockModal = useCallback(
+		(selectedMed: Medication, coverage: { all: Coverage[] }) => {
+			if (!selectedMed || mutationLockRef.current !== null || refreshFailed) return;
+			setEditStockMedication(selectedMed);
+			const isAmountPackage = isAmountBasedPackageType(selectedMed.packageType);
+			const isDiscreteCountPackage = isDiscreteCountPackageType(selectedMed.packageType);
+			// Get current stock from coverage (after consumption)
+			const medCoverage = findMedCoverage(coverage.all, selectedMed);
+			const dbTotal = getMedTotal(selectedMed);
+			const currentStock = getCoverageStockFloor(medCoverage, dbTotal);
 
-		// Bottle correction uses only total pills input.
-		// For blister, keep loose pills separated from sealed blister/partial counts.
-		const knownLoose = Math.min(currentStock, Math.max(0, selectedMed.looseTablets));
-		const sealedPills = Math.max(0, currentStock - knownLoose);
-		let fullBlisters: number;
-		if (isLiquidContainerPackageType(selectedMed.packageType)) {
-			fullBlisters = Math.max(1, selectedMed.packCount);
-		} else if (isAmountPackage) {
-			fullBlisters = 0;
-		} else {
-			fullBlisters = Math.floor(sealedPills / selectedMed.pillsPerBlister);
-		}
-		const partialPills = isAmountPackage ? Math.max(0, currentStock) : sealedPills % selectedMed.pillsPerBlister;
+			// Bottle correction uses only total pills input.
+			// For blister, keep loose pills separated from sealed blister/partial counts.
+			const knownLoose = Math.min(currentStock, Math.max(0, selectedMed.looseTablets));
+			const sealedPills = Math.max(0, currentStock - knownLoose);
+			let fullBlisters: number;
+			if (isLiquidContainerPackageType(selectedMed.packageType)) {
+				fullBlisters = Math.max(1, selectedMed.packCount);
+			} else if (isAmountPackage) {
+				fullBlisters = 0;
+			} else {
+				fullBlisters = Math.floor(sealedPills / selectedMed.pillsPerBlister);
+			}
+			const partialPills = isAmountPackage ? Math.max(0, currentStock) : sealedPills % selectedMed.pillsPerBlister;
 
-		// Pre-fill with current values. Stock is counted in whole units (the backend floors everywhere), so a
-		// remainder below one unit is treated as empty and the prefill shows the floored 0.
-		setEditStockFullBlisters(fullBlisters);
-		setEditStockPartialBlisterPills(partialPills);
-		setEditStockLoosePills(isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose);
-		setShowEditStockModal(true);
-	}, []);
+			// Pre-fill with current values. Stock is counted in whole units (the backend floors everywhere), so a
+			// remainder below one unit is treated as empty and the prefill shows the floored 0.
+			setEditStockFullBlisters(fullBlisters);
+			setEditStockPartialBlisterPills(partialPills);
+			setEditStockLoosePills(isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose);
+			setShowEditStockModal(true);
+		},
+		[refreshFailed]
+	);
 
 	// Logout unmounts the provider instead of switching identity. A request that settles afterwards must not
 	// find its lock, so it neither reports to the surviving feedback stack nor updates this unmounted hook.

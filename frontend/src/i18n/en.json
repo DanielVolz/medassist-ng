@@ -1053,6 +1053,10 @@
       "unknown": "The refill could not be confirmed, so it is unclear whether it was saved. Check this medication's stock and refill history before trying again to avoid recording the refill twice.",
       "conflict": "The medication changed or no prescription refills are left. Reload and try again."
     },
+    "stockRefreshFailed": {
+      "title": "Stock may be out of date",
+      "message": "The latest medication data could not be loaded, so the stock shown may be outdated. Refill and stock correction are paused until it has been refreshed."
+    },
     "packs": "Packs to add",
     "pillsToAdd": "Pills to add",
     "puffsToAdd": "Puffs to add",

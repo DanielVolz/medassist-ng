@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useMedications } from "../../hooks/useMedications";
+import { type MedicationLoadResult, useMedications } from "../../hooks/useMedications";
 import type { Medication } from "../../types";
 
 const loggerMock = vi.hoisted(() => ({
@@ -9,11 +9,22 @@ const loggerMock = vi.hoisted(() => ({
 	info: vi.fn(),
 	debug: vi.fn(),
 }));
+const MEDICATIONS_URL = "/api/medications?includeObsolete=true";
+const withSignal = { signal: expect.any(AbortSignal) };
 const authFetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
 vi.mock("../../components/Auth", () => ({ useAuth: () => ({ authFetch: authFetchMock }) }));
 
 vi.mock("../../utils/logger", () => ({ log: loggerMock }));
+
+function queueResponses(...payloads: unknown[]) {
+	for (const payload of payloads) {
+		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+			ok: true,
+			json: () => Promise.resolve(payload),
+		});
+	}
+}
 
 describe("useMedications", () => {
 	beforeEach(() => {
@@ -42,7 +53,7 @@ describe("useMedications", () => {
 		});
 
 		await waitFor(() => {
-			expect(authFetchMock).toHaveBeenCalledWith("/api/medications?includeObsolete=true");
+			expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
 		});
 	});
 
@@ -75,7 +86,7 @@ describe("useMedications", () => {
 			expect(result.current.meds).toEqual(mockMeds);
 		});
 
-		expect(authFetchMock).toHaveBeenCalledWith("/api/medications?includeObsolete=true");
+		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
 	});
 
 	it("silently refreshes medication data without toggling global loading", async () => {
@@ -89,7 +100,7 @@ describe("useMedications", () => {
 		);
 
 		const { result } = renderHook(() => useMedications());
-		let refresh: Promise<void> | undefined;
+		let refresh: Promise<MedicationLoadResult> | undefined;
 		act(() => {
 			refresh = result.current.loadMeds({ silent: true });
 		});
@@ -139,23 +150,274 @@ describe("useMedications", () => {
 		);
 	});
 
-	it("handles non-array response", async () => {
-		(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-			ok: true,
-			json: () => Promise.resolve({ not: "array" }),
-		});
-
+	it("treats a non-array response as a failed load and keeps the last known list", async () => {
+		const knownMeds = [{ id: 1, name: "Known" }];
+		queueResponses(knownMeds, { not: "array" });
 		const { result } = renderHook(() => useMedications());
 
-		act(() => {
-			result.current.loadMeds();
+		await act(async () => {
+			await result.current.loadMeds();
+		});
+		let outcome: MedicationLoadResult | undefined;
+		await act(async () => {
+			outcome = await result.current.loadMeds();
 		});
 
-		await waitFor(() => {
+		expect(outcome).toBe("failed");
+		expect(result.current.meds).toEqual(knownMeds);
+		expect(result.current.refreshFailed).toBe(true);
+		expect(result.current.loading).toBe(false);
+		expect(loggerMock.warn).toHaveBeenCalledWith(
+			"[useMedications] load medications failed",
+			expect.objectContaining({ error: "Invalid medications payload" })
+		);
+	});
+
+	it.each([
+		["an entry without a numeric id", [{ id: 1 }, { name: "No id" }]],
+		["a null entry", [null]],
+		["a string id", [{ id: "1" }]],
+	])("treats an array with %s as a failed load", async (_name, payload) => {
+		const knownMeds = [{ id: 1, name: "Known" }];
+		queueResponses(knownMeds, payload);
+		const { result } = renderHook(() => useMedications());
+
+		await act(async () => {
+			await result.current.loadMeds();
+			await result.current.loadMeds({ silent: true });
+		});
+
+		expect(result.current.meds).toEqual(knownMeds);
+		expect(result.current.refreshFailed).toBe(true);
+	});
+
+	it("keeps the last known list when a non-silent load fails with an HTTP error", async () => {
+		const knownMeds = [{ id: 1, name: "Known" }];
+		(global.fetch as ReturnType<typeof vi.fn>)
+			.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(knownMeds) })
+			.mockResolvedValueOnce({ ok: false, status: 503 });
+		const { result } = renderHook(() => useMedications());
+
+		await act(async () => {
+			await result.current.loadMeds();
+		});
+		let outcome: MedicationLoadResult | undefined;
+		await act(async () => {
+			outcome = await result.current.loadMeds();
+		});
+
+		expect(outcome).toBe("failed");
+		expect(result.current.meds).toEqual(knownMeds);
+		expect(result.current.refreshFailed).toBe(true);
+		expect(result.current.loading).toBe(false);
+		expect(loggerMock.warn).toHaveBeenCalledWith(
+			"[useMedications] load medications failed",
+			expect.objectContaining({ error: "HTTP 503" })
+		);
+	});
+
+	it("reports a failed silent load and clears the failure once a later load is applied", async () => {
+		const freshMeds = [{ id: 1, name: "Fresh" }];
+		(global.fetch as ReturnType<typeof vi.fn>)
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(freshMeds) });
+		const { result } = renderHook(() => useMedications());
+
+		let outcome: MedicationLoadResult | undefined;
+		await act(async () => {
+			outcome = await result.current.loadMeds({ silent: true });
+		});
+		expect(outcome).toBe("failed");
+		expect(result.current.refreshFailed).toBe(true);
+
+		await act(async () => {
+			outcome = await result.current.loadMeds({ silent: true });
+		});
+		expect(outcome).toBe("applied");
+		expect(result.current.refreshFailed).toBe(false);
+		expect(result.current.meds).toEqual(freshMeds);
+	});
+
+	describe("overlapping loads", () => {
+		function deferredLoads() {
+			const responses: Array<(meds: unknown) => void> = [];
+			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						responses.push((meds) => resolve({ ok: true, json: () => Promise.resolve(meds) }));
+					})
+			);
+			return responses;
+		}
+
+		it.each([
+			["non-silent", false],
+			["silent", true],
+		])("ignores an older %s response that arrives after the newer one", async (_name, silent) => {
+			const respond = deferredLoads();
+			const oldMeds = [{ id: 1, name: "Old" }];
+			const newMeds = [{ id: 1, name: "New" }];
+			const { result } = renderHook(() => useMedications());
+
+			let older: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let newer: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				older = result.current.loadMeds({ silent });
+				newer = result.current.loadMeds({ silent });
+			});
+			await act(async () => {
+				respond[1](newMeds);
+				await newer;
+			});
+			expect(result.current.meds).toEqual(newMeds);
+			await act(async () => {
+				respond[0](oldMeds);
+				await older;
+			});
+
+			expect(result.current.meds).toEqual(newMeds);
 			expect(result.current.loading).toBe(false);
 		});
 
-		expect(result.current.meds).toEqual([]);
+		it("lets a replaced load wait for the newest load and report its outcome", async () => {
+			const respond = deferredLoads();
+			const newMeds = [{ id: 1, name: "New" }];
+			const { result } = renderHook(() => useMedications());
+			let older: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				older = result.current.loadMeds({ silent: true });
+				void result.current.loadMeds({ silent: true });
+			});
+			let olderOutcome: MedicationLoadResult | undefined;
+			void older.then((outcome) => {
+				olderOutcome = outcome;
+			});
+
+			// The older response arrives first but must neither apply nor settle the older call.
+			await act(async () => {
+				respond[0]([{ id: 1, name: "Old" }]);
+			});
+			expect(olderOutcome).toBeUndefined();
+			expect(result.current.meds).toEqual([]);
+
+			await act(async () => {
+				respond[1](newMeds);
+				await older;
+			});
+			expect(olderOutcome).toBe("applied");
+			expect(result.current.meds).toEqual(newMeds);
+		});
+
+		it("does not report a failed older load when the newest load was applied", async () => {
+			const respond = deferredLoads();
+			const { result } = renderHook(() => useMedications());
+			let older: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			let newer: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			act(() => {
+				older = result.current.loadMeds({ silent: true });
+				newer = result.current.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				respond[1]([{ id: 1, name: "New" }]);
+				await newer;
+				respond[0]({ not: "array" });
+				await older;
+			});
+
+			expect(result.current.refreshFailed).toBe(false);
+			expect(result.current.meds).toEqual([{ id: 1, name: "New" }]);
+			expect(loggerMock.warn).not.toHaveBeenCalled();
+		});
+
+		it("aborts the request of the older load and treats its rejection as replaced, not as a failure", async () => {
+			const signals: AbortSignal[] = [];
+			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+				(_url: string, init?: RequestInit) =>
+					new Promise((resolve, reject) => {
+						const signal = init?.signal as AbortSignal;
+						signals.push(signal);
+						signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+						if (signals.length === 2) resolve({ ok: true, json: () => Promise.resolve([{ id: 3 }]) });
+					})
+			);
+			const { result } = renderHook(() => useMedications());
+
+			let outcomes: MedicationLoadResult[] = [];
+			await act(async () => {
+				const older = result.current.loadMeds();
+				const newer = result.current.loadMeds();
+				outcomes = await Promise.all([older, newer]);
+			});
+
+			expect(signals[0].aborted).toBe(true);
+			expect(signals[1].aborted).toBe(false);
+			expect(outcomes).toEqual(["applied", "applied"]);
+			expect(result.current.refreshFailed).toBe(false);
+			expect(loggerMock.warn).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			["non-silent", false],
+			["silent", true],
+		])(
+			"drops a late %s response after the state was cleared and keeps the next identity's list",
+			async (_name, silent) => {
+				const respond = deferredLoads();
+				const { result } = renderHook(() => useMedications());
+				let previousIdentityLoad: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					previousIdentityLoad = result.current.loadMeds({ silent });
+				});
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+				expect(result.current.loading).toBe(false);
+
+				let nextIdentityLoad: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					nextIdentityLoad = result.current.loadMeds();
+				});
+				await act(async () => {
+					respond[1]([{ id: 2, name: "Next identity" }]);
+					await nextIdentityLoad;
+				});
+				let outcome: MedicationLoadResult | undefined;
+				await act(async () => {
+					respond[0]([{ id: 1, name: "Previous identity" }]);
+					outcome = await previousIdentityLoad;
+				});
+
+				expect(outcome).toBe("superseded");
+				expect(result.current.meds).toEqual([{ id: 2, name: "Next identity" }]);
+			}
+		);
+
+		it("does not repopulate or flag a failure after logout when the late response fails", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+				(_url: string, init: RequestInit) =>
+					new Promise((_resolve, reject) => {
+						(init.signal as AbortSignal).addEventListener("abort", () => reject(new Error("aborted")));
+					})
+			);
+			const { result } = renderHook(() => useMedications());
+			let pendingLoad: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			act(() => {
+				pendingLoad = result.current.loadMeds();
+			});
+			act(() => {
+				result.current.clearMedicationsState();
+			});
+			let outcome: MedicationLoadResult | undefined;
+			await act(async () => {
+				outcome = await pendingLoad;
+			});
+
+			expect(outcome).toBe("superseded");
+			expect(result.current.meds).toEqual([]);
+			expect(result.current.refreshFailed).toBe(false);
+			expect(result.current.loading).toBe(false);
+			expect(loggerMock.warn).not.toHaveBeenCalled();
+		});
 	});
 
 	it("deletes medication", async () => {
@@ -199,7 +461,7 @@ describe("useMedications", () => {
 		});
 
 		expect(authFetchMock).toHaveBeenCalledWith("/api/medications/5", { method: "DELETE" });
-		expect(authFetchMock).toHaveBeenCalledWith("/api/medications?includeObsolete=true");
+		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
 		expect(mockResetForm).toHaveBeenCalled();
 	});
 

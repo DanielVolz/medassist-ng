@@ -658,6 +658,37 @@ describe("MedDetailModal actions", () => {
 		expect(onOpenEditStockModal).toHaveBeenCalledTimes(1);
 	});
 
+	it("shows no refresh notice and keeps the stock openers enabled while the stock is current", () => {
+		render(<MedDetailModal {...defaultProps} onRetryRefresh={vi.fn()} />);
+
+		expect(screen.queryByText("refill.stockRefreshFailed.title")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeEnabled();
+	});
+
+	it("shows the refresh notice, disables both stock openers and retries the refresh", async () => {
+		let finishRetry: () => void = () => {};
+		const onRetryRefresh = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					finishRetry = resolve;
+				})
+		);
+		render(<MedDetailModal {...defaultProps} refreshFailed={true} onRetryRefresh={onRetryRefresh} />);
+
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.title");
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.message");
+		expect(screen.getByRole("button", { name: "refill.button" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: /editStock\.buttonLabel/i })).toBeDisabled();
+
+		fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole("button", { name: "common.retry" })).toBeDisabled();
+
+		await act(async () => finishRetry());
+		expect(screen.getByRole("button", { name: "common.retry" })).toBeEnabled();
+	});
+
 	it("disables both stock openers while a refill is saving", () => {
 		render(<MedDetailModal {...defaultProps} refillSaving={true} />);
 

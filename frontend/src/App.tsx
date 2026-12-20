@@ -258,6 +258,7 @@ function AppContent() {
 	const {
 		// Medications
 		meds,
+		refreshFailed,
 		loadMeds,
 		recordAsNeededIntake,
 		undoAsNeededIntake,
@@ -793,6 +794,8 @@ function AppContent() {
 						onClose={closeMedDetail}
 						onOpenImageLightbox={openImageLightbox}
 						onCloseImageLightbox={closeImageLightbox}
+						refreshFailed={refreshFailed}
+						onRetryRefresh={() => loadMeds({ silent: true })}
 						onOpenRefillModal={openRefillModal}
 						onCloseRefillModal={closeRefillModal}
 						onOpenMedicationEdit={handleOpenMedicationEdit}

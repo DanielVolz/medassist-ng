@@ -1,5 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LoadMedications, MedicationLoadResult } from "../../hooks/useMedications";
+import { useMedications } from "../../hooks/useMedications";
 import { useModalHistory } from "../../hooks/useModalHistory";
 import { useRefill } from "../../hooks/useRefill";
 import type { Coverage, Medication } from "../../types";
@@ -30,7 +32,7 @@ function parseRequestBody(requestInit: RequestInit | undefined) {
 	return JSON.parse(requestInit?.body as string) as Record<string, unknown>;
 }
 
-const reloadDone = () => vi.fn().mockResolvedValue(undefined);
+const reloadDone = () => vi.fn<LoadMedications>().mockResolvedValue("applied");
 
 function deferred<T>() {
 	let resolve: (value: T) => void = () => {};
@@ -602,7 +604,7 @@ describe("useRefill", () => {
 				["the dialog is dismissed", true],
 				["the history response has arrived", false],
 			])("keeps the lock until the stock reload has finished when %s first", async (_name, dismissFirst) => {
-				const reload = deferred<void>();
+				const reload = deferred<MedicationLoadResult>();
 				const loadMeds = vi.fn(() => reload.promise);
 				const { result, request, pending } = startRefill(loadMeds);
 				if (dismissFirst) act(() => result.current.closeRefillModal());
@@ -631,7 +633,7 @@ describe("useRefill", () => {
 				expect(patchCalls()).toBe(0);
 
 				await act(async () => {
-					reload.resolve();
+					reload.resolve("applied");
 					await pending();
 				});
 
@@ -664,7 +666,7 @@ describe("useRefill", () => {
 			)(
 				"reports the outcome at once but keeps the lock until the silent reload has finished after %s (dialog dismissed: %s)",
 				async (_name, dismissed, settle) => {
-					const reload = deferred<void>();
+					const reload = deferred<MedicationLoadResult>();
 					const loadMeds = vi.fn(() => reload.promise);
 					const { result, request, pending } = startRefill(loadMeds);
 					if (dismissed) act(() => result.current.closeRefillModal());
@@ -706,7 +708,7 @@ describe("useRefill", () => {
 					expect(postCalls()).toBe(1);
 
 					await act(async () => {
-						reload.resolve();
+						reload.resolve("applied");
 						await pending();
 					});
 
@@ -720,7 +722,7 @@ describe("useRefill", () => {
 			);
 
 			it("releases the lock when the silent reload fails", async () => {
-				const reload = deferred<void>();
+				const reload = deferred<MedicationLoadResult>();
 				const { result, request, pending } = startRefill(vi.fn(() => reload.promise));
 
 				await act(async () => {
@@ -921,7 +923,7 @@ describe("useRefill", () => {
 			all: [{ name: bottleMed.name, medsLeft: stockFloor, stockFloor, daysLeft: 99 }] as Coverage[],
 		});
 
-		function startCorrection(loadMeds: () => Promise<void>) {
+		function startCorrection(loadMeds: LoadMedications) {
 			const patch = deferred<{ ok: boolean }>();
 			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(patch.promise);
 			const hook = renderHook(() => useRefill());
@@ -935,7 +937,7 @@ describe("useRefill", () => {
 		}
 
 		it("does not reopen the dialog or prefill stale stock until the request and the reload have finished", async () => {
-			const reload = deferred<void>();
+			const reload = deferred<MedicationLoadResult>();
 			const { result, patch, pending } = startCorrection(() => reload.promise);
 			const patchCalls = () => authFetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
 			expect(patchCalls()).toBe(1);
@@ -960,7 +962,7 @@ describe("useRefill", () => {
 			expect(result.current.editStockSaving).toBe(true);
 
 			await act(async () => {
-				reload.resolve();
+				reload.resolve("applied");
 				await pending();
 			});
 
@@ -1233,6 +1235,140 @@ describe("useRefill", () => {
 		});
 	});
 
+	describe("stale stock after a failed medication reload", () => {
+		const staleMed = createRefillMedication({ id: 5, packageType: "bottle", totalPills: 120, looseTablets: 100 });
+		const freshMed = { ...staleMed, looseTablets: 40 };
+		const coverage = { all: [] as Coverage[] };
+		const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: () => Promise.resolve(body) });
+
+		// Routes the requests of both hooks; `stockMutationStatus` answers the PATCH and the POST.
+		function mockServer(options: { stockMutationStatus: number; medications: () => unknown }) {
+			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, init?: RequestInit) => {
+				if (url.startsWith("/api/medications?")) return Promise.resolve(options.medications());
+				if (url.endsWith("/refills")) return Promise.resolve(json([]));
+				if (init?.method === "PATCH" || init?.method === "POST") {
+					return Promise.resolve(json({}, options.stockMutationStatus));
+				}
+				return Promise.resolve(json({}));
+			});
+		}
+
+		async function renderLoaded() {
+			let medications: () => unknown = () => json([staleMed]);
+			mockServer({ stockMutationStatus: 200, medications: () => medications() });
+			const hook = renderHook(() => {
+				const meds = useMedications();
+				const refill = useRefill({ refreshFailed: meds.refreshFailed });
+				return { meds, refill };
+			});
+			await act(async () => {
+				await hook.result.current.meds.loadMeds();
+			});
+			expect(hook.result.current.meds.meds).toEqual([staleMed]);
+			return {
+				...hook,
+				setServer: (stockMutationStatus: number, nextMedications: () => unknown) => {
+					medications = nextMedications;
+					mockServer({ stockMutationStatus, medications: () => medications() });
+				},
+			};
+		}
+
+		function expectDialogsBlocked(result: { current: { refill: ReturnType<typeof useRefill> } }) {
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			expect(result.current.refill.showEditStockModal).toBe(false);
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(false);
+		}
+
+		it("blocks both dialogs after a successful correction whose reload failed, until a retry applies the stock", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			setServer(200, () => json({}, 503));
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.showEditStockModal).toBe(false);
+			expect(result.current.refill.editStockSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(result.current.meds.meds).toEqual([staleMed]);
+			expectDialogsBlocked(result);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(false);
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			expect(result.current.meds.meds).toEqual([freshMed]);
+		});
+
+		it("opens the dialogs with the fresh stock when the reload after a correction succeeds", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json([freshMed]));
+
+			await act(async () => {
+				await result.current.refill.submitStockCorrection(5, staleMed, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.meds.meds).toEqual([freshMed]);
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			act(() => result.current.refill.closeEditStockModal());
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("blocks both dialogs after a successful refill whose reload failed", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(200, () => json({}, 500));
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			expect(result.current.refill.refillSaving).toBe(false);
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expectDialogsBlocked(result);
+		});
+
+		it("keeps the unknown-outcome message and blocks the dialogs when the silent reload fails as well", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(502, () => json({}, 503));
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.refill.refillError).toBe("refill.errors.unknown");
+			expect(result.current.meds.refreshFailed).toBe(true);
+			act(() => result.current.refill.closeRefillModal());
+			expectDialogsBlocked(result);
+		});
+
+		it("does not block the dialogs when the refill is rejected without a reload", async () => {
+			const { result, setServer } = await renderLoaded();
+			setServer(409, () => json([staleMed]));
+			act(() => result.current.refill.openRefillModal());
+
+			await act(async () => {
+				await result.current.refill.submitRefill(5, result.current.meds.loadMeds);
+			});
+
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+	});
+
 	describe("failure logging", () => {
 		const mockFetch = () => global.fetch as ReturnType<typeof vi.fn>;
 		const bottle = createRefillMedication({ id: 7 });
@@ -1246,7 +1382,7 @@ describe("useRefill", () => {
 			});
 		}
 
-		async function correctOnce(settle: () => void, loadMeds: () => Promise<void> = reloadDone()) {
+		async function correctOnce(settle: () => void, loadMeds: LoadMedications = reloadDone()) {
 			settle();
 			const { result } = renderHook(() => useRefill());
 			act(() => result.current.openEditStockModal(bottle, { all: [] }));

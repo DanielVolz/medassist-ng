@@ -1053,6 +1053,10 @@
       "unknown": "No se pudo confirmar la reposición, por lo que no está claro si se guardó. Revisa el inventario y el historial de reposiciones de este medicamento antes de volver a intentarlo para no registrar la reposición dos veces.",
       "conflict": "El medicamento cambió o no quedan reposiciones de la receta. Recarga e inténtalo de nuevo."
     },
+    "stockRefreshFailed": {
+      "title": "Es posible que el stock esté desactualizado",
+      "message": "No se pudieron cargar los datos más recientes de los medicamentos, por lo que el stock mostrado puede estar desactualizado. La reposición y la corrección de stock quedan en pausa hasta que se actualicen los datos."
+    },
     "packs": "Cajas a añadir",
     "pillsToAdd": "Pastillas a añadir",
     "puffsToAdd": "Inhalaciones a añadir",

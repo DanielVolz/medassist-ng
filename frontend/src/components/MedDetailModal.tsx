@@ -129,6 +129,10 @@ export interface MedDetailModalProps {
 	onClose: () => void;
 	onOpenImageLightbox: () => void;
 	onCloseImageLightbox: () => void;
+	// The latest medication load failed, so the stock shown may be outdated; refill and stock correction wait for
+	// a successful refresh.
+	refreshFailed?: boolean;
+	onRetryRefresh?: () => Promise<unknown>;
 	onOpenRefillModal: () => void;
 	onCloseRefillModal: () => void;
 	onOpenMedicationEdit?: () => void;
@@ -176,6 +180,8 @@ export function MedDetailModal({
 	onClose,
 	onOpenImageLightbox,
 	onCloseImageLightbox,
+	refreshFailed = false,
+	onRetryRefresh,
 	onOpenRefillModal,
 	onCloseRefillModal,
 	onOpenMedicationEdit,
@@ -266,6 +272,17 @@ export function MedDetailModal({
 
 	// A refill and a stock correction share one in-flight lock, so neither opener works while either is saving.
 	const isStockMutationSaving = refillSaving || editStockSaving;
+	const isStockActionBlocked = isStockMutationSaving || refreshFailed;
+	const [retryingRefresh, setRetryingRefresh] = useState(false);
+	const retryRefresh = async () => {
+		if (!onRetryRefresh) return;
+		setRetryingRefresh(true);
+		try {
+			await onRetryRefresh();
+		} finally {
+			setRetryingRefresh(false);
+		}
+	};
 	const remainingPrescriptionRefills = Math.max(0, Number(selectedMed?.prescriptionRemainingRefills) || 0);
 	const prescriptionPackCapEnabled = !isAmountBasedPackageType(selectedMed?.packageType) && usePrescriptionRefill;
 	const cappedRefillPacks = prescriptionPackCapEnabled
@@ -850,6 +867,16 @@ export function MedDetailModal({
 		>
 			<div ref={detailModalRef} tabIndex={-1} className={classes["med-detail-focus-scope"]}>
 				<div className={classes["med-detail-body"]}>
+					{refreshFailed && (
+						<Alert mb="md" color="yellow" variant="light" role="alert" title={t("refill.stockRefreshFailed.title")}>
+							{t("refill.stockRefreshFailed.message")}
+							{onRetryRefresh && (
+								<AppButton type="button" tone="secondary" size="xs" onClick={retryRefresh} disabled={retryingRefresh}>
+									{t("common.retry")}
+								</AppButton>
+							)}
+						</Alert>
+					)}
 					{/* Header */}
 					<div className={classes["med-detail-header"]}>
 						<button
@@ -1254,7 +1281,7 @@ export function MedDetailModal({
 					<AppButton type="button" tone="secondary" onClick={onClose}>
 						{t("common.close")}
 					</AppButton>
-					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={isStockMutationSaving}>
+					<AppButton type="button" tone="success" onClick={onOpenRefillModal} disabled={isStockActionBlocked}>
 						{t("refill.button")}
 					</AppButton>
 					{onOpenMedicationEdit && (
@@ -1277,7 +1304,7 @@ export function MedDetailModal({
 								size="input-sm"
 								variant="filled"
 								onClick={onOpenEditStockModal}
-								disabled={isStockMutationSaving}
+								disabled={isStockActionBlocked}
 								aria-label={t("editStock.buttonLabel")}
 							>
 								<FilePenLine size={18} aria-hidden="true" />

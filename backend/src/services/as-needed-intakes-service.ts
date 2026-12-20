@@ -476,10 +476,6 @@ export async function getAsNeededAnchorDoseIds(
 	return new Set(rows.map((row) => row.doseId).filter((doseId) => !requestedDoseIds || requestedDoseIds.has(doseId)));
 }
 
-export async function isAsNeededAnchorDoseId(database: Database, userId: number, doseId: string): Promise<boolean> {
-	return (await getAsNeededAnchorDoseIds(database, userId, [doseId])).has(doseId);
-}
-
 export async function neutralizeAsNeededStockEffects(
 	database: Database,
 	userId: number,

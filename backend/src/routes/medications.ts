@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { canonicalizeDoseDayKey, doseDayKeyToLocalDayStartMs, getDoseDayKeyMs } from "@medassist/shared";
 import { and, eq, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -15,9 +16,15 @@ import {
 	neutralizeAsNeededStockEffects,
 } from "../services/as-needed-intakes-service.js";
 import { computeMedicationCurrentStockRaw, floorToStockMilli } from "../services/current-stock.js";
+import {
+	findDoseTrackingRows,
+	hasAsNeededAnchorForDoses,
+	removeDuplicateDoseRows,
+} from "../services/dose-tracking-service.js";
 import { normalizeDateTime, parseIntakesWithUnits } from "../services/medications-service.js";
 import { calculatePlannerDemandRows } from "../services/planner-demand.js";
 import type { AuthUser } from "../types/fastify.js";
+import { getDoseIdLookupForms, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import {
 	ALLOWED_IMAGE_MIME_TYPES,
 	removeImageFiles,
@@ -40,7 +47,6 @@ import {
 } from "../utils/package-profiles.js";
 import {
 	forEachScheduledOccurrenceInRange,
-	getDateOnlyTimestamp,
 	getScheduleMatchWindowMs,
 	type Intake,
 	normalizeIntake,
@@ -49,6 +55,43 @@ import {
 } from "../utils/scheduler-utils.js";
 
 const IMAGES_DIR = resolve(getDataDir(), "images");
+
+type DoseMigration = {
+	dose: typeof doseTracking.$inferSelect;
+	newDoseId: string;
+	/** Other rows of the same dose that move to the same target; removed only once the move is confirmed safe. */
+	duplicateRowIds: number[];
+};
+
+/**
+ * Several rows of one dose (for example a legacy and a canonical row of the same day) can move to the same
+ * target ID. Keeps one migration per target, chosen by the effective-row rule used everywhere else: a taken row
+ * beats a skipped one, then the canonical-ID row beats a legacy sibling, then the oldest row. The other rows of
+ * the target are listed on the winner so the caller can decide the whole group at once.
+ */
+function groupDoseMigrations(migrations: Array<Omit<DoseMigration, "duplicateRowIds">>): DoseMigration[] {
+	const migrationsByTarget = new Map<string, Array<Omit<DoseMigration, "duplicateRowIds">>>();
+	for (const migration of migrations) {
+		const targetMigrations = migrationsByTarget.get(migration.newDoseId) ?? [];
+		targetMigrations.push(migration);
+		migrationsByTarget.set(migration.newDoseId, targetMigrations);
+	}
+	return [...migrationsByTarget.values()].flatMap((targetMigrations) => {
+		const candidates = [...targetMigrations]
+			.sort((a, b) => a.dose.id - b.dose.id)
+			.map((migration) => ({ doseId: migration.dose.doseId, dismissed: migration.dose.dismissed, migration }));
+		const winner = pickEffectiveDoseRow(candidates)?.migration;
+		if (!winner) return [];
+		return [
+			{
+				...winner,
+				duplicateRowIds: targetMigrations
+					.filter((migration) => migration.dose.id !== winner.dose.id)
+					.map((migration) => migration.dose.id),
+			},
+		];
+	});
+}
 
 // New intake schema with per-intake takenBy
 const intakeSchema = z.object({
@@ -977,6 +1020,8 @@ export async function medicationRoutes(app: FastifyInstance) {
 			// A zero schedule is a snapshot boundary: keep historical dose IDs untouched instead of
 			// reinterpreting or deleting them against a schedule that did not exist when they were recorded.
 			if (transition.hasScheduleOnBothSides && allDoses.length > 0) {
+				// Rows whose move was skipped because the target is reserved; they must survive the cleanup below
+				const unmovedRowIds = new Set<number>();
 				// Build migration map: for each intake index, map old dateOnlyMs → new dateOnlyMs
 				const now = new Date();
 				const migrationEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
@@ -1004,17 +1049,17 @@ export async function medicationRoutes(app: FastifyInstance) {
 						continue; // No schedule change that affects dose IDs
 					}
 
-					// Build set of new valid dateOnlyMs values for this intake
+					// Build set of new valid day keys for this intake
 					const newDates = new Set<number>();
 					forEachScheduledOccurrenceInRange(newIntake, newStart.getTime(), migrationEnd.getTime(), (occurrenceMs) => {
-						newDates.add(getDateOnlyTimestamp(new Date(occurrenceMs)));
+						newDates.add(getDoseDayKeyMs(new Date(occurrenceMs)));
 					});
 
-					// Build set of old dateOnlyMs values with mapping to nearest new date
+					// Build map of old day keys to the nearest new day key
 					const oldToNewMap = new Map<number, number>();
 					const scheduleMatchWindowMs = getScheduleMatchWindowMs(newIntake);
 					forEachScheduledOccurrenceInRange(oldIntake, oldStart.getTime(), migrationEnd.getTime(), (occurrenceMs) => {
-						const oldDateMs = getDateOnlyTimestamp(new Date(occurrenceMs));
+						const oldDateMs = getDoseDayKeyMs(new Date(occurrenceMs));
 						let bestMatch: number | null = null;
 						let bestDistance = Infinity;
 						for (const newDateMs of newDates) {
@@ -1035,17 +1080,63 @@ export async function medicationRoutes(app: FastifyInstance) {
 						const prefix = `${idNum}-${idx}-`;
 						const dosesToMigrate = allDoses.filter((d) => d.doseId.startsWith(prefix));
 
-						for (const dose of dosesToMigrate) {
+						const migrations = dosesToMigrate.flatMap((dose) => {
 							const parts = dose.doseId.split("-");
-							if (parts.length >= 3) {
-								const oldTimestamp = parseInt(parts[2], 10);
-								const newTimestamp = oldToNewMap.get(oldTimestamp);
-								if (newTimestamp !== undefined) {
-									// Replace the timestamp in the dose ID, keeping any person suffix
-									const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
-									await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
-								}
+							if (parts.length < 3) return [];
+							const newTimestamp = oldToNewMap.get(canonicalizeDoseDayKey(parseInt(parts[2], 10)));
+							if (newTimestamp === undefined) return [];
+							// Replace the timestamp in the dose ID, keeping any person suffix
+							const newDoseId = `${idNum}-${idx}-${newTimestamp}${parts.length > 3 ? `-${parts.slice(3).join("-")}` : ""}`;
+							return [{ dose, newDoseId }];
+						});
+						const toApply = groupDoseMigrations(migrations);
+
+						// A row may only move once the row sitting at its target has moved on (shifted schedules
+						// produce chains), otherwise the unique (user, dose ID) index rejects the rename.
+						const pendingByDoseId = new Map(toApply.map((migration) => [migration.dose.doseId, migration]));
+						const applyMigration = async ({ dose, newDoseId, duplicateRowIds }: DoseMigration): Promise<void> => {
+							pendingByDoseId.delete(dose.doseId);
+							for (const targetForm of getDoseIdLookupForms(newDoseId)) {
+								const blockingMigration = pendingByDoseId.get(targetForm);
+								if (blockingMigration) await applyMigration(blockingMigration);
 							}
+
+							// An as-needed anchor reserves its ID forms for an unrelated event, and a row that could not move
+							// still sits at its old ID. Merging with either would delete one dose or attach its journal to
+							// the wrong event, so leave the whole group (the row and its duplicates) where it is and keep
+							// every row. Nothing is deleted before this decision.
+							const collidingRows = await findDoseTrackingRows(userId, newDoseId);
+							const blockedByUnmovedRow = collidingRows.some((row) => unmovedRowIds.has(row.id));
+							if (blockedByUnmovedRow || (await hasAsNeededAnchorForDoses(userId, [newDoseId]))) {
+								unmovedRowIds.add(dose.id);
+								for (const duplicateRowId of duplicateRowIds) unmovedRowIds.add(duplicateRowId);
+								req.log.warn(
+									{ userId, medicationId: idNum, intakeIndex: idx, doseTrackingId: dose.id },
+									"[Medications] Skipped dose ID migration: target day is reserved by an as-needed intake or an unmoved dose; both rows kept"
+								);
+								return;
+							}
+
+							await removeDuplicateDoseRows({ userId, keepRowId: dose.id, removeRowIds: duplicateRowIds });
+
+							// Rows may already exist for the target dose (for example a legacy and a canonical row for the same
+							// day); the unique (user, dose ID) index allows one per ID and stock counts a dose once. Reconcile
+							// all of them around one winner: the migrating row beats only skipped rows, otherwise the
+							// effective target row stays and a taken row wins.
+							const effectiveTargetRow = pickEffectiveDoseRow(collidingRows);
+							if (effectiveTargetRow) {
+								const winnerRow = !dose.dismissed && effectiveTargetRow.dismissed ? dose : effectiveTargetRow;
+								await removeDuplicateDoseRows({
+									userId,
+									keepRowId: winnerRow.id,
+									removeRowIds: [dose, ...collidingRows].filter((row) => row.id !== winnerRow.id).map((row) => row.id),
+								});
+								if (winnerRow !== dose) return;
+							}
+							await db.update(doseTracking).set({ doseId: newDoseId }).where(eq(doseTracking.id, dose.id));
+						};
+						for (const migration of toApply) {
+							if (pendingByDoseId.has(migration.dose.doseId)) await applyMigration(migration);
 						}
 					}
 				}
@@ -1053,7 +1144,7 @@ export async function medicationRoutes(app: FastifyInstance) {
 				// Also clean up dose tracking entries before the earliest new start date
 				const earliestStartDate = intakes.reduce((min, b) => {
 					const d = parseLocalDateTime(b.start);
-					// Use date-only (midnight) to match dose ID format
+					// Use local midnight to compare with the day each dose ID refers to
 					const dateOnly = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 					return dateOnly < min ? dateOnly : min;
 				}, Infinity);
@@ -1066,9 +1157,10 @@ export async function medicationRoutes(app: FastifyInstance) {
 					const updatedDoses = await filterScheduledDoseRows(db, userId, updatedDoseRows);
 
 					const dosesToDelete = updatedDoses.filter((dose) => {
+						if (unmovedRowIds.has(dose.id)) return false;
 						const parts = dose.doseId.split("-");
 						if (parts.length >= 3) {
-							const timestamp = parseInt(parts[2], 10);
+							const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 							return !Number.isNaN(timestamp) && timestamp < earliestStartDate;
 						}
 						return false;

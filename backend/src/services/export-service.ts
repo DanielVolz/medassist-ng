@@ -244,7 +244,7 @@ export async function exportUserData(
 			// Safely convert scheduled time
 			let scheduledTimeIso: string;
 			try {
-				const d = new Date(parsed.timestampMs);
+				const d = new Date(parsed.dayKeyMs);
 				scheduledTimeIso = !Number.isNaN(d.getTime()) ? d.toISOString() : new Date().toISOString();
 			} catch {
 				scheduledTimeIso = new Date().toISOString();

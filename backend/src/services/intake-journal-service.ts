@@ -1,8 +1,8 @@
 import { type IntakeMood, normalizeIntakeMood } from "@medassist/shared";
-import { and, desc, eq, gte, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { db, withImmediateWriteTransaction } from "../db/client.js";
 import { asNeededIntakeEvents, doseTracking, intakeJournal, medications } from "../db/schema.js";
-import { type ParsedDoseId, parseDoseId } from "../utils/dose-id.js";
+import { getDoseIdLookupForms, type ParsedDoseId, parseDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import { normalizeMedicationIntakes, parseLocalDateTime } from "../utils/scheduler-utils.js";
 import type { DoseTrackingSource } from "./dose-tracking-service.js";
 
@@ -18,7 +18,10 @@ type MedicationTimingRow = {
 };
 
 export type ResolvedTrackedDoseEvent = {
+	/** The row that decides the dose's state; a taken row wins over a skipped legacy or canonical sibling. */
 	doseTrackingId: number;
+	/** Every row of the dose with the effective row first; journal reads and deletes span all of them. */
+	matchingDoseTrackingIds: number[];
 	userId: number;
 	doseId: string;
 	medicationId: number;
@@ -152,6 +155,7 @@ export async function resolveTrackedDoseEventForUser(
 	if (asNeededEvent) {
 		return {
 			doseTrackingId: asNeededEvent.doseTrackingId,
+			matchingDoseTrackingIds: [asNeededEvent.doseTrackingId],
 			userId: asNeededEvent.userId,
 			doseId: asNeededEvent.doseId,
 			medicationId: asNeededEvent.medicationId,
@@ -178,7 +182,9 @@ export async function resolveTrackedDoseEventForUser(
 		return null;
 	}
 
-	const [event] = await database
+	// A legacy and a canonical row can exist for one dose; the effective one decides its state.
+	const lookupForms = getDoseIdLookupForms(input.doseId);
+	const matchingEvents = await database
 		.select({
 			doseTrackingId: doseTracking.id,
 			userId: doseTracking.userId,
@@ -203,10 +209,13 @@ export async function resolveTrackedDoseEventForUser(
 		)
 		.innerJoin(medications, and(eq(medications.id, parsedDose.medicationId), eq(medications.userId, input.userId)))
 		.where(
-			and(eq(doseTracking.userId, input.userId), eq(doseTracking.doseId, input.doseId), isNull(asNeededIntakeEvents.id))
-		)
-		.limit(1);
-
+			and(
+				eq(doseTracking.userId, input.userId),
+				inArray(doseTracking.doseId, lookupForms),
+				isNull(asNeededIntakeEvents.id)
+			)
+		);
+	const event = pickEffectiveDoseRow(matchingEvents);
 	if (!event) {
 		return null;
 	}
@@ -224,6 +233,10 @@ export async function resolveTrackedDoseEventForUser(
 
 	return {
 		doseTrackingId: event.doseTrackingId,
+		matchingDoseTrackingIds: [
+			event.doseTrackingId,
+			...matchingEvents.map((row) => row.doseTrackingId).filter((id) => id !== event.doseTrackingId),
+		],
 		userId: event.userId,
 		doseId: event.doseId,
 		medicationId: event.medicationId,
@@ -254,13 +267,25 @@ export async function getIntakeJournalForDoseEvent(input: {
 		return null;
 	}
 
-	const [journalEntry] = await db
+	return findIntakeJournalEntry(db, event);
+}
+
+/** The effective row's entry, or the entry of the sibling row that holds the note when the effective row has none. */
+async function findIntakeJournalEntry(
+	database: typeof db,
+	event: Pick<ResolvedTrackedDoseEvent, "userId" | "matchingDoseTrackingIds">
+): Promise<IntakeJournalEntry | null> {
+	const entries = await database
 		.select()
 		.from(intakeJournal)
-		.where(and(eq(intakeJournal.userId, input.userId), eq(intakeJournal.doseTrackingId, event.doseTrackingId)))
-		.limit(1);
-
-	return journalEntry ?? null;
+		.where(
+			and(eq(intakeJournal.userId, event.userId), inArray(intakeJournal.doseTrackingId, event.matchingDoseTrackingIds))
+		);
+	for (const doseTrackingId of event.matchingDoseTrackingIds) {
+		const entry = entries.find((candidate) => candidate.doseTrackingId === doseTrackingId);
+		if (entry) return entry;
+	}
+	return null;
 }
 
 export async function upsertIntakeJournalForDoseEvent(input: {
@@ -279,10 +304,17 @@ export async function upsertIntakeJournalForDoseEvent(input: {
 		}
 
 		if (normalizedNote.length === 0 && normalizedMood === null) {
-			await transactionDb
-				.delete(intakeJournal)
-				.where(and(eq(intakeJournal.userId, input.userId), eq(intakeJournal.doseTrackingId, event.doseTrackingId)));
+			await deleteIntakeJournalEntries(transactionDb, event);
 			return null;
+		}
+
+		// The entry may sit on a sibling row of the dose; move it so the dose keeps one entry instead of two.
+		const existingEntry = await findIntakeJournalEntry(transactionDb, event);
+		if (existingEntry && existingEntry.doseTrackingId !== event.doseTrackingId) {
+			await transactionDb
+				.update(intakeJournal)
+				.set({ doseTrackingId: event.doseTrackingId })
+				.where(and(eq(intakeJournal.id, existingEntry.id), eq(intakeJournal.userId, input.userId)));
 		}
 
 		const journalTimestamp = event.occurredAt ?? event.scheduledFor;
@@ -311,13 +343,20 @@ export async function upsertIntakeJournalForDoseEvent(input: {
 				},
 			});
 
-		const [journalEntry] = await transactionDb
-			.select()
-			.from(intakeJournal)
-			.where(and(eq(intakeJournal.userId, input.userId), eq(intakeJournal.doseTrackingId, event.doseTrackingId)))
-			.limit(1);
-		return journalEntry ?? null;
+		return findIntakeJournalEntry(transactionDb, event);
 	});
+}
+
+/** Removes the entries of every row of the dose; the read falls back to a sibling's entry, so none may survive. */
+async function deleteIntakeJournalEntries(
+	database: typeof db,
+	event: Pick<ResolvedTrackedDoseEvent, "userId" | "matchingDoseTrackingIds">
+): Promise<void> {
+	await database
+		.delete(intakeJournal)
+		.where(
+			and(eq(intakeJournal.userId, event.userId), inArray(intakeJournal.doseTrackingId, event.matchingDoseTrackingIds))
+		);
 }
 
 export async function deleteIntakeJournalForDoseEvent(input: { userId: number; doseId: string }): Promise<boolean> {
@@ -328,9 +367,7 @@ export async function deleteIntakeJournalForDoseEvent(input: { userId: number; d
 			throw new IntakeJournalMutationError();
 		}
 
-		await transactionDb
-			.delete(intakeJournal)
-			.where(and(eq(intakeJournal.userId, input.userId), eq(intakeJournal.doseTrackingId, event.doseTrackingId)));
+		await deleteIntakeJournalEntries(transactionDb, event);
 		return true;
 	});
 }

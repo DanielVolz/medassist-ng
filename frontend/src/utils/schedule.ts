@@ -2,7 +2,7 @@
 // Schedule Building and Coverage Calculations
 // =============================================================================
 
-import { parseLocalDateTime } from "@medassist/shared";
+import { doseDayKeyToLocalDayStartMs, getDoseDayKeyMs, parseLocalDateTime } from "@medassist/shared";
 import type { TranslationFunction } from "../i18n/types";
 import type { Coverage, Intake, Medication, PackageType, ScheduleEvent, StockStatus, StockThresholds } from "../types";
 import { getMedDisplayName, getMedTotal, isLiquidContainerPackageType, isTubePackageType } from "../types";
@@ -75,11 +75,11 @@ export function buildSchedulePreview(
 				const isPast = d < todayStart;
 				if (isPast && !includePast) return;
 				const whenMs = d.getTime();
-				// Use date-only timestamp for stable ID (immune to time changes)
+				// Use the calendar-date day key for a stable ID (immune to time changes and time zones)
 				// This ensures changing intake times doesn't invalidate past dose tracking
-				const dateOnlyMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+				const dayKeyMs = getDoseDayKeyMs(d);
 				events.push({
-					id: `${med.id}-${idx}-${dateOnlyMs}`,
+					id: `${med.id}-${idx}-${dayKeyMs}`,
 					medName: getMedDisplayName(med),
 					takenBy: intake.takenBy, // Per-intake takenBy (string | null)
 					usage: intake.usage,
@@ -210,7 +210,7 @@ export function calculateCoverage(
 					if (parts.length >= 3) {
 						const medId = parseInt(parts[0], 10);
 						const bIdx = parseInt(parts[1], 10);
-						const timestamp = parseInt(parts[2], 10);
+						const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 						if (medId === m.id && bIdx === blisterIdx && timestamp > earlyCutoff) {
 							earlyTakenConsumed += usageForStock;
 						}
@@ -230,7 +230,7 @@ export function calculateCoverage(
 				if (parts.length >= 3) {
 					const medId = parseInt(parts[0], 10);
 					const blisterIdx = parseInt(parts[1], 10);
-					const doseTimestamp = parseInt(parts[2], 10);
+					const doseTimestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
 					const intake = intakes[blisterIdx];
 					if (medId === m.id && intake) {
 						const usageForStock = normalizeIntakeUsageForStock(intake, m);
@@ -493,7 +493,7 @@ export function getReminderStatusText(
  * Check if a dose is dismissed based on its ID and a dismissedUntil date string.
  * Extracts the date-only timestamp from the dose ID and compares it with the dismissedUntil date.
  *
- * @param doseId - Dose ID in format "medId-intakeIdx-dateOnlyMs" or "medId-intakeIdx-dateOnlyMs-person"
+ * @param doseId - Dose ID in format "medId-intakeIdx-dayKeyMs" or "medId-intakeIdx-dayKeyMs-person"
  * @param dismissedUntilDate - YYYY-MM-DD formatted date string, or undefined if not dismissed
  * @returns true if the dose date is on or before the dismissedUntil date
  */
@@ -503,7 +503,7 @@ export function isDoseDismissed(doseId: string, dismissedUntilDate: string | und
 	if (parts.length < 3) return false;
 	const timestamp = parseInt(parts[2], 10);
 	if (Number.isNaN(timestamp)) return false;
-	const doseDate = new Date(timestamp);
+	const doseDate = new Date(doseDayKeyToLocalDayStartMs(timestamp));
 	const doseDateStr = `${doseDate.getFullYear()}-${String(doseDate.getMonth() + 1).padStart(2, "0")}-${String(doseDate.getDate()).padStart(2, "0")}`;
 	return doseDateStr <= dismissedUntilDate;
 }

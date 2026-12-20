@@ -1,5 +1,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import {
+	canonicalizeDoseDayKey,
+	canonicalizeDoseId,
+	doseDayKeyToLocalDayStartMs,
 	getAsNeededQuantityProfile,
 	normalizeAppLanguage,
 	normalizeAsNeededQuantityMilli,
@@ -17,7 +20,7 @@ import {
 	userSettings,
 } from "../db/schema.js";
 import { type ImportData, importDataSchema } from "../routes/export-import-schemas.js";
-import { buildDoseId } from "../utils/dose-id.js";
+import { buildDoseId, pickEffectiveDoseRow } from "../utils/dose-id.js";
 import {
 	ALLOWED_IMAGE_MIME_TYPES,
 	MAX_IMAGE_UPLOAD_BYTES,
@@ -70,6 +73,15 @@ function parseImportedImage(base64: string): Buffer {
 	return buffer;
 }
 
+type ImportedDose = ImportData["doseHistory"][number];
+
+function hasImportedDoseJournal(dose: ImportedDose): boolean {
+	return (
+		(typeof dose.journalNote === "string" && dose.journalNote.trim().length > 0) ||
+		normalizeIntakeMood(dose.journalMood) !== null
+	);
+}
+
 function buildImportPreview(
 	importData: ImportData,
 	currentData: {
@@ -81,11 +93,7 @@ function buildImportPreview(
 		hasSettings: boolean;
 	}
 ) {
-	const scheduledJournalEntries = importData.doseHistory.filter(
-		(dose) =>
-			(typeof dose.journalNote === "string" && dose.journalNote.trim()) ||
-			normalizeIntakeMood(dose.journalMood) !== null
-	).length;
+	const scheduledJournalEntries = importData.doseHistory.filter(hasImportedDoseJournal).length;
 	const asNeededJournalEntries = importData.asNeededIntakes.filter(
 		(event) =>
 			event.journalNote !== null ||
@@ -558,23 +566,44 @@ export async function importValidatedData(
 				}
 			}
 
+			// An export can hold a legacy and a canonical row for one dose. Keep one row per canonical ID, chosen by the
+			// same rule stock, reports and journals apply to stored rows (`pickEffectiveDoseRow`), because the unique
+			// (user, dose ID) index would otherwise abort the whole import. The journal entry is chosen independently:
+			// the retained row's own entry wins, otherwise an entry of a dropped row is kept as it is (entries are never
+			// merged).
+			type ImportedDoseRow = { doseId: string; dismissed: boolean; dose: ImportedDose };
+			const doseGroups = new Map<string, { rows: ImportedDoseRow[]; newMedId: number; dayKeyMs: number }>();
 			for (const dose of importData.doseHistory) {
 				const newMedId = exportIdToNewId.get(dose.medicationRef);
 				if (!newMedId) continue;
 
-				const scheduledFor = new Date(dose.scheduledTime);
-				const timestampMs = scheduledFor.getTime();
-				const doseId = buildDoseId(newMedId, dose.scheduleIndex, timestampMs, dose.takenByPerson);
+				// Exports carry the stored day key as an instant; legacy exports carry local midnight. The row keeps its
+				// stored ID form so the shared rule can tell a legacy row from a canonical one.
+				const storedDayKeyMs = new Date(dose.scheduledTime).getTime();
+				const storedDoseId = buildDoseId(newMedId, dose.scheduleIndex, storedDayKeyMs, dose.takenByPerson);
+				const canonicalDoseId = canonicalizeDoseId(storedDoseId);
+				const group = doseGroups.get(canonicalDoseId) ?? {
+					rows: [],
+					newMedId,
+					dayKeyMs: canonicalizeDoseDayKey(storedDayKeyMs),
+				};
+				group.rows.push({ doseId: storedDoseId, dismissed: dose.dismissed ?? false, dose });
+				doseGroups.set(canonicalDoseId, group);
+			}
 
+			for (const [doseId, { rows, newMedId, dayKeyMs }] of doseGroups) {
+				const winner = pickEffectiveDoseRow(rows)?.dose;
+				if (!winner) throw new Error("Grouped dose rows are missing");
+				const journalDose = [winner, ...rows.map((row) => row.dose)].find(hasImportedDoseJournal) ?? winner;
 				const [insertedDose] = await tx
 					.insert(doseTracking)
 					.values({
 						userId,
 						doseId,
-						takenAt: new Date(dose.takenAt),
-						markedBy: dose.markedBy || null,
-						takenSource: dose.takenSource ?? "manual",
-						dismissed: dose.dismissed ?? false,
+						takenAt: new Date(winner.takenAt),
+						markedBy: winner.markedBy || null,
+						takenSource: winner.takenSource ?? "manual",
+						dismissed: winner.dismissed ?? false,
 					})
 					.returning({ id: doseTracking.id });
 				imported.doseHistory += 1;
@@ -583,11 +612,11 @@ export async function importValidatedData(
 					userId,
 					doseTrackingId: insertedDose.id,
 					medicationId: newMedId,
-					scheduledFor,
-					journalNote: dose.journalNote,
-					journalMood: normalizeIntakeMood(dose.journalMood),
-					journalCreatedAt: dose.journalCreatedAt,
-					journalUpdatedAt: dose.journalUpdatedAt,
+					scheduledFor: new Date(doseDayKeyToLocalDayStartMs(dayKeyMs)),
+					journalNote: journalDose.journalNote,
+					journalMood: normalizeIntakeMood(journalDose.journalMood),
+					journalCreatedAt: journalDose.journalCreatedAt,
+					journalUpdatedAt: journalDose.journalUpdatedAt,
 					database: tx,
 				});
 			}

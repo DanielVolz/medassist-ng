@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
 import { checkAndSendIntakeRemindersForUser } from "../services/intake-reminder-scheduler.js";
 
-const { getActiveAsNeededStockEffectsMilliMock } = vi.hoisted(() => ({
+const { getActiveAsNeededStockEffectsMilliMock, getAsNeededAnchorDoseIdsMock } = vi.hoisted(() => ({
 	getActiveAsNeededStockEffectsMilliMock: vi.fn(async () => new Map<number, number>()),
+	getAsNeededAnchorDoseIdsMock: vi.fn(async () => new Set<string>()),
 }));
 
 vi.mock("../db/client.js", () => ({
@@ -16,7 +17,7 @@ vi.mock("../db/client.js", () => ({
 vi.mock("../services/as-needed-intakes-service.js", () => ({
 	filterScheduledDoseRows: async <T>(_: unknown, __: number, rows: T[]) => rows,
 	getActiveAsNeededStockEffectsMilli: getActiveAsNeededStockEffectsMilliMock,
-	getAsNeededAnchorDoseIds: async () => new Set<string>(),
+	getAsNeededAnchorDoseIds: getAsNeededAnchorDoseIdsMock,
 }));
 
 function createLogger() {
@@ -121,6 +122,8 @@ describe("checkAndSendIntakeRemindersForUser", () => {
 	beforeEach(() => {
 		getActiveAsNeededStockEffectsMilliMock.mockReset();
 		getActiveAsNeededStockEffectsMilliMock.mockResolvedValue(new Map());
+		getAsNeededAnchorDoseIdsMock.mockReset();
+		getAsNeededAnchorDoseIdsMock.mockResolvedValue(new Set());
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 0, 5, 10, 30, 0));
 		originalTz = process.env.TZ;
@@ -147,13 +150,31 @@ describe("checkAndSendIntakeRemindersForUser", () => {
 		expect(insertedRows).toHaveLength(1);
 		expect(insertedRows[0]).toMatchObject({
 			userId: 11,
-			doseId: `7-0-${new Date(2026, 0, 5).getTime()}`,
+			doseId: `7-0-${Date.UTC(2026, 0, 5)}`,
 			markedBy: null,
 			takenSource: "automatic",
 			dismissed: false,
 		});
 		expect(logger.info).toHaveBeenCalledWith("[IntakeReminder] Auto-mark completed for userId=11: inserted=1");
 		expect(getActiveAsNeededStockEffectsMilliMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not auto-mark a dose whose legacy ID form is occupied by a reserved anchor", async () => {
+		process.env.TZ = "Europe/Berlin";
+		vi.setSystemTime(new Date("2026-01-05T09:30:00.000Z"));
+		const legacyDoseId = `7-0-${new Date(2026, 0, 5).getTime()}`;
+		expect(legacyDoseId).not.toBe(`7-0-${Date.UTC(2026, 0, 5)}`);
+		getAsNeededAnchorDoseIdsMock.mockResolvedValue(new Set([legacyDoseId]));
+		const insertedRows = captureInsertedRows();
+		mockReminderQueries([createMedicationRow()]);
+		const logger = createLogger();
+
+		await runReminderCheck({}, logger);
+
+		expect(insertedRows).toHaveLength(0);
+		expect(logger.warn).toHaveBeenCalledWith(
+			expect.stringContaining("reserved anchor occupies the scheduled identity")
+		);
 	});
 
 	it("uses the active aggregate at the automatic reminder stock gate", async () => {

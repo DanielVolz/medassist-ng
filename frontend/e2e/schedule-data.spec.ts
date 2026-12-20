@@ -200,8 +200,8 @@ test.describe("Schedule with medications", () => {
 		await expect(takeBtn).toBeVisible();
 		await expect(takeBtn).toBeEnabled();
 		const doseDate = new Date();
-		doseDate.setHours(0, 0, 0, 0);
-		const expectedDoseId = `${createdMeds[0]?.id}-0-${doseDate.getTime()}`;
+		const expectedDayKeyMs = Date.UTC(doseDate.getFullYear(), doseDate.getMonth(), doseDate.getDate());
+		const expectedDoseId = `${createdMeds[0]?.id}-0-${expectedDayKeyMs}`;
 
 		const takeResponsePromise = page.waitForResponse(
 			(response) => response.url().includes("/api/doses/taken") && response.request().method() === "POST",

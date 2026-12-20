@@ -439,6 +439,142 @@ describe("useDoses", () => {
 		expect(fetch).toHaveBeenCalledWith("/api/doses/taken/dose%201%2Fa", expect.objectContaining({ method: "DELETE" }));
 	});
 
+	it("treats doses recorded with a legacy local-midnight ID as taken and undoes them by their stored ID", async () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			(global.fetch as ReturnType<typeof vi.fn>)
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () => Promise.resolve({ doses: [{ doseId: legacyDoseId, takenAt: Date.now(), dismissed: false }] }),
+				})
+				.mockResolvedValueOnce({ ok: true })
+				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ doses: [] }) });
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+
+			await act(async () => {
+				await result.current.undoDoseTaken(canonicalDoseId);
+			});
+
+			expect(fetch).toHaveBeenCalledWith(
+				`/api/doses/taken/${encodeURIComponent(legacyDoseId)}`,
+				expect.objectContaining({ method: "DELETE" })
+			);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it("undoes the visible canonical row when a legacy duplicate exists for the same dose", async () => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			(global.fetch as ReturnType<typeof vi.fn>)
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () =>
+						Promise.resolve({
+							doses: [
+								{ doseId: legacyDoseId, takenAt: Date.now(), dismissed: false },
+								{ doseId: canonicalDoseId, takenAt: Date.now(), dismissed: false },
+							],
+						}),
+				})
+				.mockResolvedValueOnce({ ok: true })
+				.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ doses: [] }) });
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+
+			await act(async () => {
+				await result.current.undoDoseTaken(canonicalDoseId);
+			});
+
+			expect(fetch).toHaveBeenCalledWith(
+				`/api/doses/taken/${encodeURIComponent(canonicalDoseId)}`,
+				expect.objectContaining({ method: "DELETE" })
+			);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it.each([
+		["a taken legacy row before a skipped canonical row", [false, true]],
+		["a skipped legacy row before a taken canonical row", [true, false]],
+	])("resolves %s of the same dose to the taken state only", async (_title, [legacySkipped, canonicalSkipped]) => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () =>
+					Promise.resolve({
+						doses: [
+							{ doseId: legacyDoseId, takenAt: Date.now(), dismissed: legacySkipped },
+							{ doseId: canonicalDoseId, takenAt: Date.now(), dismissed: canonicalSkipped },
+						],
+					}),
+			});
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+			expect(result.current.dismissedDoses.has(canonicalDoseId)).toBe(false);
+			expect(result.current.skippedDoses.has(canonicalDoseId)).toBe(false);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
+	it.each([
+		["a legacy automatic row before a canonical manual row", true],
+		["a canonical manual row before a legacy automatic row", false],
+	])("takes source and time of the canonical row when both forms are taken: %s", async (_title, legacyFirst) => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			const legacyRow = { doseId: legacyDoseId, takenAt: 1_000, dismissed: false, takenSource: "automatic" };
+			const canonicalRow = { doseId: canonicalDoseId, takenAt: 2_000, dismissed: false, takenSource: "manual" };
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve({ doses: legacyFirst ? [legacyRow, canonicalRow] : [canonicalRow, legacyRow] }),
+			});
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+			expect(result.current.takenDoseSources.get(canonicalDoseId)).toBe("manual");
+			expect(result.current.takenDoseTimestamps.get(canonicalDoseId)).toBe(2_000);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
 	it("clears dose state when API returns 401", async () => {
 		const mockDoses = {
 			doses: [{ doseId: "dose-1", takenAt: Date.now(), dismissed: false }],

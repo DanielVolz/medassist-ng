@@ -332,6 +332,23 @@ export function toIsoString(d: Date): string {
 	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+function getNextLocalDay(instant: Date): Date {
+	return new Date(instant.getFullYear(), instant.getMonth(), instant.getDate() + 1);
+}
+
+/**
+ * The local calendar days whose midnight lies in the instant range [start, end): `fromDay` is the first such day
+ * and `untilDay` the day after the last one (both YYYY-MM-DD, equal when the range contains no midnight).
+ * Scheduled doses are keyed by calendar day, so the backend filters them by these days instead of re-deriving
+ * them from the instants in the account time zone.
+ */
+export function getLocalMidnightDayBounds(start: Date, end: Date): { fromDay: string; untilDay: string } {
+	return {
+		fromDay: toIsoString(getNextLocalDay(new Date(start.getTime() - 1))),
+		untilDay: toIsoString(getNextLocalDay(new Date(end.getTime() - 1))),
+	};
+}
+
 /**
  * Get the date portion (YYYY-MM-DD) from an ISO datetime string or Date
  */

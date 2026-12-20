@@ -744,6 +744,77 @@ describe("intake reminder scheduler action wiring", () => {
 		expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining("No reminders to send"));
 	});
 
+	describe("state persisted under the local-midnight dose ID of a non-UTC server", () => {
+		const candidateTime = new Date("2026-01-05T11:15:00.000Z");
+		const settings = {
+			userId: 18,
+			language: "en-US",
+			stockCalculationMode: "manual",
+			emailEnabled: false,
+			notificationEmail: null,
+			emailIntakeReminders: false,
+			shoutrrrEnabled: true,
+			shoutrrrUrl: "ntfy://ntfy.sh/medassist",
+			shoutrrrIntakeReminders: true,
+			repeatRemindersEnabled: false,
+		};
+
+		function persistLegacyMidnightState(entry: Record<string, unknown>) {
+			// Older versions embedded the server's local midnight of the intake date in the dose ID of the state key.
+			const localMidnightMs = new Date(
+				candidateTime.getFullYear(),
+				candidateTime.getMonth(),
+				candidateTime.getDate()
+			).getTime();
+			const legacyKey = `user_18:dose:7-0-${localMidnightMs}:${candidateTime.getTime()}`;
+			existsSyncMock.mockReturnValue(true);
+			readFileSyncMock.mockReturnValue(JSON.stringify({ reminders: { [legacyKey]: entry } }));
+			return legacyKey;
+		}
+
+		function mockReminderQueries() {
+			vi.mocked(mockedDb.select)
+				.mockImplementationOnce(() => mockSelectWhere([{ username: "upgrade-user" }]))
+				.mockImplementationOnce(() => mockSelectWhere([createReminderMedicationRow({ userId: 18 })]))
+				.mockImplementationOnce(() => mockSelectWhere([]));
+		}
+
+		it("does not resend an advance reminder that was persisted before the upgrade", async () => {
+			process.env.TZ = "Europe/Berlin";
+			vi.setSystemTime(new Date(2026, 0, 5, 10, 30, 0));
+			persistLegacyMidnightState({
+				firstSentAt: candidateTime.getTime() - 600_000,
+				lastSentAt: candidateTime.getTime() - 600_000,
+				sendCount: 0,
+				advanceSent: true,
+			});
+			mockReminderQueries();
+
+			await checkAndSendIntakeRemindersForUser(settings as never, createLogger() as never);
+
+			expect(sendPushNotificationMock).not.toHaveBeenCalled();
+			expect(writeFileSyncMock).not.toHaveBeenCalled();
+		});
+
+		it("continues the nagging counter of a reminder persisted before the upgrade", async () => {
+			process.env.TZ = "Europe/Berlin";
+			vi.setSystemTime(new Date("2026-01-05T11:50:00.000Z"));
+			const sentAt = candidateTime.getTime() - 600_000;
+			persistLegacyMidnightState({ firstSentAt: sentAt, lastSentAt: sentAt, sendCount: 2, advanceSent: true });
+			mockReminderQueries();
+			sendPushNotificationMock.mockResolvedValue({ success: true });
+
+			await checkAndSendIntakeRemindersForUser(
+				{ ...settings, repeatRemindersEnabled: true, reminderRepeatIntervalMinutes: 30 } as never,
+				createLogger() as never
+			);
+
+			expect(sendPushNotificationMock).toHaveBeenCalledOnce();
+			const persisted = JSON.parse(String(writeFileSyncMock.mock.calls[0][1]));
+			expect(Object.values(persisted.reminders)).toContainEqual(expect.objectContaining({ sendCount: 3 }));
+		});
+	});
+
 	it("falls back to default intake reminder state and logs when persisted state cannot be read", async () => {
 		existsSyncMock.mockReturnValue(true);
 		readFileSyncMock.mockImplementation(() => {

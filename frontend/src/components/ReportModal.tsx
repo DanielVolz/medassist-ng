@@ -13,7 +13,13 @@ import {
 } from "../types";
 import { AppModal, AppModalFooter } from "../ui/modal/AppModal";
 import { AppButton } from "../ui/primitives/AppButton";
-import { formatDate, formatDateTime, getNumericLocale, toInputValue } from "../utils/formatters";
+import {
+	formatDate,
+	formatDateTime,
+	getLocalMidnightDayBounds,
+	getNumericLocale,
+	toInputValue,
+} from "../utils/formatters";
 import { getIntakeMoodDisplay, INTAKE_MOODS, type IntakeMood } from "../utils/intake-mood";
 import { getIntakeFrequencyText, getMedicationIntakes } from "../utils/intake-schedule";
 import { mergePersonTags, personTagsMatch } from "../utils/person-tags";
@@ -230,6 +236,7 @@ function ReportModal({ isOpen, onClose, onExitTransitionEnd, medications }: Repo
 					medicationIds: Array.from(selectedIds),
 					startDate: resolvedDateRange.startDate,
 					endDate: resolvedDateRange.endDate,
+					...getLocalMidnightDayBounds(startDate, endDate),
 					takenByFilter: takenByFilter.size > 0 ? Array.from(takenByFilter) : undefined,
 				}),
 			});

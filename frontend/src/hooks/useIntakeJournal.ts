@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../components/Auth";
+import { toStoredDoseId } from "../utils/dose-id-aliases";
 import type { IntakeMood } from "../utils/intake-mood";
 import { useModalHistory } from "./useModalHistory";
 
@@ -224,9 +225,10 @@ export function useIntakeJournal(options: UseIntakeJournalOptions = {}): UseInta
 		async (doseId: string) => {
 			setJournalHistoryOpen(false);
 			setJournalEditorOpen(true);
-			setJournalTargetDoseId(doseId);
+			const storedDoseId = toStoredDoseId(doseId);
+			setJournalTargetDoseId(storedDoseId);
 			setJournalEvent(null);
-			await loadJournalEvent(doseId);
+			await loadJournalEvent(storedDoseId);
 		},
 		[loadJournalEvent]
 	);

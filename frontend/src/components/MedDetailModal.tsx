@@ -539,6 +539,7 @@ export function MedDetailModal({
 				title={t("editStock.title")}
 				withCloseButton
 			>
+				{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 				<p className={classes["edit-stock-med-name"]}>{getMedDisplayName(selectedMed)}</p>
 				<p className={classes["edit-stock-hint"]}>{t("editStock.hint")}</p>
 				{!isAmountBasedPackageType(selectedMed.packageType) && (
@@ -820,8 +821,6 @@ export function MedDetailModal({
 						</>
 					);
 				})()}
-
-				{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 
 				<AppModalFooter>
 					<AppButton type="button" tone="secondary" onClick={onCloseEditStockModal}>
@@ -1337,6 +1336,7 @@ export function MedDetailModal({
 					title={t("refill.title")}
 					withCloseButton
 				>
+					{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 					<p className={classes["refill-med-name"]}>{getMedDisplayName(selectedMed)}</p>
 
 					<div className={classes["refill-form"]}>
@@ -1426,8 +1426,6 @@ export function MedDetailModal({
 							{refillError}
 						</Alert>
 					)}
-
-					{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 
 					<AppModalFooter>
 						<AppButton type="button" tone="secondary" onClick={onCloseRefillModal}>

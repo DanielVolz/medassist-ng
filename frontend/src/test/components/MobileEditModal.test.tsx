@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FormEvent } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MedicationEnrichmentViewModel } from "../../components/MedicationEnrichmentSection";
@@ -61,6 +61,8 @@ const defaultProps = {
 	onFormChange: vi.fn(),
 	fieldErrors: {},
 	saving: false,
+	saveBlocked: false,
+	onRetryRefresh: vi.fn(async () => "applied" as const),
 	formSaved: false,
 	formChanged: false,
 	hasValidationErrors: false,
@@ -461,6 +463,44 @@ describe("MobileEditModal", () => {
 
 		const saveBtn = document.querySelector('button[type="submit"]') as HTMLButtonElement;
 		expect(saveBtn).toBeDisabled();
+	});
+
+	it("disables save while the medication list is outdated and keeps the modal open", () => {
+		const { rerender } = render(
+			<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />
+		);
+
+		const saveBtn = () => document.querySelector('button[type="submit"]') as HTMLButtonElement;
+		expect(saveBtn()).toBeDisabled();
+		expect(document.querySelector("form")).toBeInTheDocument();
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.message");
+		fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+		expect(defaultProps.onRetryRefresh).toHaveBeenCalledTimes(1);
+
+		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
+		expect(saveBtn()).toBeEnabled();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("moves focus into the dialog after a successful retry of the stale-data notice", async () => {
+		const { rerender } = render(
+			<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />
+		);
+		// The focus trap settles its own initial focus first.
+		await act(async () => {
+			await new Promise((resolve) => window.setTimeout(resolve, 100));
+		});
+
+		const retry = screen.getByRole("button", { name: "common.retry" });
+		retry.focus();
+		await act(async () => {
+			fireEvent.click(retry);
+		});
+		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
+
+		const form = document.querySelector("form") as HTMLFormElement;
+		expect(form).toHaveAttribute("tabindex", "-1");
+		expect(document.activeElement).toBe(form);
 	});
 
 	it("keeps save available when validation errors need correction", () => {

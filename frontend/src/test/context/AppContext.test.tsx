@@ -59,7 +59,7 @@ vi.mock("../../hooks/useMedications", () => ({
 }));
 
 vi.mock("../../hooks/useRefill", () => ({
-	useRefill: () => mockUseRefill(),
+	useRefill: (options?: unknown) => mockUseRefill(options),
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
@@ -165,6 +165,7 @@ describe("useAppContext", () => {
 			meds,
 			setMeds: vi.fn(),
 			loading: false,
+			refreshFailed: true,
 			saving: false,
 			setSaving: vi.fn(),
 			uploadingImage: false,
@@ -336,6 +337,8 @@ describe("useAppContext", () => {
 
 		expect(mockUseMedications().loadMeds).toHaveBeenCalled();
 		expect(mockUseSettings().loadSettings).toHaveBeenCalled();
+		expect(result.current.refreshFailed).toBe(true);
+		expect(mockUseRefill).toHaveBeenCalledWith({ refreshFailed: true });
 		expect(result.current.existingPeople).toEqual(["Anna", "Max"]);
 		expect(result.current.stockThresholds.lowStockDays).toBe(10);
 		expect(result.current.settingsChanged).toBe(false);

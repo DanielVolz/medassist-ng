@@ -95,8 +95,15 @@ vi.mock("../components/Lightbox", () => ({
 	Lightbox: ({ src }: { src: string }) => <div>lightbox-open-{src}</div>,
 }));
 
+const medDetailModalProps = vi.hoisted(() => ({
+	current: null as null | { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> },
+}));
+
 vi.mock("../components/MedDetailModal", () => ({
-	MedDetailModal: () => null,
+	MedDetailModal: (props: { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> }) => {
+		medDetailModalProps.current = props;
+		return null;
+	},
 }));
 
 vi.mock("../components/ProfileModal", () => ({
@@ -383,6 +390,122 @@ describe("App", () => {
 
 		expect(screen.getByText("app-header")).toBeInTheDocument();
 		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+	});
+
+	it("shows the outdated-data notice outside the detail dialog and retries the medication load from it", async () => {
+		const loadMeds = vi.fn(async () => "applied");
+		appContextMock = { ...appContextMock, refreshFailed: true, loadMeds };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		expect(await screen.findAllByRole("alert")).toHaveLength(1);
+		expect(screen.getByRole("alert")).toHaveTextContent("refill.stockRefreshFailed.title");
+
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(loadMeds).toHaveBeenCalledWith({ silent: true });
+	});
+
+	it("starts a refill with the reload bound to the identity at submit time, not the shared loadMeds", async () => {
+		const loadMeds = vi.fn(async () => "applied");
+		const boundReload = vi.fn(async () => "superseded");
+		const captureReload = vi.fn(() => boundReload);
+		const submitRefill = vi.fn();
+		medDetailModalProps.current = null;
+		appContextMock = {
+			...appContextMock,
+			loadMeds,
+			captureReload,
+			submitRefill,
+			selectedMed: { id: 1, name: "Med", blisters: [], takenBy: [] },
+		};
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+
+		const modalProps = () => medDetailModalProps.current;
+		await waitFor(() => expect(modalProps()).not.toBeNull());
+		await modalProps()?.onSubmitRefill(1, true);
+
+		expect(captureReload).toHaveBeenCalledTimes(1);
+		expect(submitRefill).toHaveBeenCalledWith(1, boundReload, true);
+		expect(loadMeds).not.toHaveBeenCalled();
+	});
+
+	it("shows no outdated-data notice while the data is current or the detail dialog shows its own", async () => {
+		const { unmount } = render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		unmount();
+
+		appContextMock = {
+			...appContextMock,
+			refreshFailed: true,
+			selectedMed: { id: 1, name: "Med", blisters: [], takenBy: [] },
+		};
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+		expect(await screen.findByText("dashboard-page")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("syncs the selected medication with the applied list entry by content, not by stock fields only", async () => {
+		const selected = {
+			id: 1,
+			name: "Med",
+			packCount: 2,
+			looseTablets: 3,
+			updatedAt: "t",
+			pillsPerBlister: 20,
+			blisters: [],
+			takenBy: [],
+		};
+		const changedPackageSize = { ...selected, pillsPerBlister: 40 };
+		const setSelectedMed = vi.fn();
+		appContextMock = { ...appContextMock, selectedMed: selected, meds: [changedPackageSize], setSelectedMed };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		await screen.findByText("dashboard-page");
+		expect(setSelectedMed).toHaveBeenCalledWith(changedPackageSize);
+	});
+
+	it("does not touch the selected medication when the applied list entry has the same content", async () => {
+		const selected = {
+			id: 1,
+			name: "Med",
+			packCount: 2,
+			looseTablets: 3,
+			updatedAt: "t",
+			pillsPerBlister: 20,
+			blisters: [],
+			takenBy: [],
+		};
+		const setSelectedMed = vi.fn();
+		appContextMock = { ...appContextMock, selectedMed: selected, meds: [{ ...selected }], setSelectedMed };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		await screen.findByText("dashboard-page");
+		expect(setSelectedMed).not.toHaveBeenCalled();
 	});
 
 	it("navigates through all four mobile destinations and tracks the active route", async () => {

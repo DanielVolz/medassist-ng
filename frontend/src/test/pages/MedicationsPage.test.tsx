@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MEDICATION_FORM_FIELD_LIMITS } from "../../hooks/medicationFormModel";
@@ -164,10 +165,32 @@ vi.mock("../../hooks/useUnsavedChangesWarning", () => ({
 	useUnsavedChangesWarning: () => ({}),
 }));
 
-vi.mock("../../hooks/useModalHistory", () => ({
-	registerHistoryPopGuard: vi.fn(() => () => {}),
-	useModalHistory: vi.fn(() => ({ closeModal: vi.fn() })),
-}));
+// Models the history entry of a modal: opening pushes it, and only closeModal (the programmatic back) pops it
+// and dismisses the modal. Closing a modal by state alone leaves its entry behind, so a later Back would find it.
+const modalHistory = vi.hoisted(() => ({ entries: [] as string[] }));
+
+vi.mock("../../hooks/useModalHistory", async () => {
+	const { useEffect, useRef } = await import("react");
+	return {
+		registerHistoryPopGuard: vi.fn(() => () => {}),
+		useModalHistory: vi.fn((isOpen: boolean, modalKey: string, onClose: () => void) => {
+			const onCloseRef = useRef(onClose);
+			onCloseRef.current = onClose;
+			const wasOpenRef = useRef(false);
+			useEffect(() => {
+				if (isOpen && !wasOpenRef.current) modalHistory.entries.push(modalKey);
+				wasOpenRef.current = isOpen;
+			}, [isOpen, modalKey]);
+			return {
+				closeModal: () => {
+					const index = modalHistory.entries.lastIndexOf(modalKey);
+					if (index >= 0) modalHistory.entries.splice(index, 1);
+					onCloseRef.current();
+				},
+			};
+		}),
+	};
+});
 
 vi.mock("../../context", () => ({
 	useAppContext: () => mockContextValue,
@@ -193,12 +216,19 @@ vi.mock("../../components/DateInput", () => ({
 	),
 }));
 
+const mobileEditModalProps = vi.hoisted(() => ({ current: null as { saveBlocked: boolean } | null }));
+
 vi.mock("../../components/MobileEditModal", () => ({
-	MobileEditModal: () => null,
+	MobileEditModal: (props: { saveBlocked: boolean }) => {
+		mobileEditModalProps.current = props;
+		return null;
+	},
 }));
 
 vi.mock("../../components/medications/MedicationDialogs", () => ({
 	MedicationDialogs: ({
+		mobileEditModal,
+		onUnsavedConfirmExit,
 		showUnsavedConfirm,
 		unsavedConfirmLabel,
 		onConfirmClose,
@@ -211,6 +241,8 @@ vi.mock("../../components/medications/MedicationDialogs", () => ({
 		lightboxImage,
 		showReportModal,
 	}: {
+		mobileEditModal: React.ReactNode;
+		onUnsavedConfirmExit: () => void;
 		showUnsavedConfirm: boolean;
 		unsavedConfirmLabel: string;
 		onConfirmClose: () => void;
@@ -222,41 +254,51 @@ vi.mock("../../components/medications/MedicationDialogs", () => ({
 		onConfirmDelete: () => void;
 		lightboxImage: { src: string; alt: string } | null;
 		showReportModal: boolean;
-	}) => (
-		<>
-			{showUnsavedConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmClose}>
-						{unsavedConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{showObsoleteConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmMarkObsolete}>
-						{obsoleteConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{showDeleteConfirm ? (
-				<div data-testid="confirm-modal">
-					<button type="button" onClick={onConfirmDelete}>
-						{deleteConfirmLabel}
-					</button>
-				</div>
-			) : null}
-			{lightboxImage ? <div data-testid="lightbox-open">{`${lightboxImage.src}|${lightboxImage.alt}`}</div> : null}
-			{showReportModal ? <div data-testid="report-modal-open">Report Modal</div> : null}
-		</>
-	),
+	}) => {
+		const wasShownRef = useRef(false);
+		useEffect(() => {
+			if (wasShownRef.current && !showUnsavedConfirm) onUnsavedConfirmExit();
+			wasShownRef.current = showUnsavedConfirm;
+		}, [showUnsavedConfirm, onUnsavedConfirmExit]);
+		return (
+			<>
+				{mobileEditModal}
+				{showUnsavedConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmClose}>
+							{unsavedConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{showObsoleteConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmMarkObsolete}>
+							{obsoleteConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{showDeleteConfirm ? (
+					<div data-testid="confirm-modal">
+						<button type="button" onClick={onConfirmDelete}>
+							{deleteConfirmLabel}
+						</button>
+					</div>
+				) : null}
+				{lightboxImage ? <div data-testid="lightbox-open">{`${lightboxImage.src}|${lightboxImage.alt}`}</div> : null}
+				{showReportModal ? <div data-testid="report-modal-open">Report Modal</div> : null}
+			</>
+		);
+	},
 }));
 
 function renderPage(initialEntry = "/medications") {
-	render(
+	const createPage = () => (
 		<MemoryRouter initialEntries={[initialEntry]}>
 			<MedicationsPage />
 		</MemoryRouter>
 	);
+	const result = render(createPage());
+	return { rerenderPage: () => result.rerender(createPage()) };
 }
 
 function openNewMedicationForm() {
@@ -302,6 +344,7 @@ function createGroupedOpenFdaMedicationEnrichmentResults(count: number, name: st
 describe("MedicationsPage", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		modalHistory.entries.length = 0;
 		authFetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 		mockContextValue = createMockContext();
 		mockFormHookValue = createMockFormHook();
@@ -630,6 +673,137 @@ describe("MedicationsPage with items", () => {
 
 		expect(screen.getByText("common.close")).toBeInTheDocument();
 		expect(screen.queryByText("common.save")).not.toBeInTheDocument();
+	});
+
+	describe("while the medication list is outdated after a failed reload", () => {
+		it("disables the list edit entries and does not start an edit", () => {
+			const startEdit = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			mockFormHookValue = createMockFormHook({ startEdit });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+
+			const edit = screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0];
+			expect(edit).toBeDisabled();
+			fireEvent.click(edit);
+			expect(startEdit).not.toHaveBeenCalled();
+
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			rerenderPage();
+			expect(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]).toBeEnabled();
+		});
+
+		it("holds an editMedId link until the list is refreshed, then opens the form", async () => {
+			const startEdit = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			mockFormHookValue = createMockFormHook({ startEdit });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage("/medications?editMedId=1");
+
+			await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+			expect(startEdit).not.toHaveBeenCalled();
+
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			rerenderPage();
+			await waitFor(() => expect(startEdit).toHaveBeenCalledTimes(1));
+		});
+
+		it("opens a viewMedId link although the list is outdated", async () => {
+			const startEdit = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			mockFormHookValue = createMockFormHook({ startEdit });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			renderPage("/medications?viewMedId=1");
+
+			await waitFor(() => expect(startEdit).toHaveBeenCalledTimes(1));
+		});
+
+		it("does not open a medication from a queued edit when the reload failed while the unsaved-changes confirmation was open", async () => {
+			const startEdit = vi.fn();
+			const resetForm = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			mockFormHookValue = createMockFormHook({ formChanged: true, startEdit, resetForm });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+			// jsdom has no layout; elements count as rendered so that the focus restore is exercised.
+			const rectSpy = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+			const edit = screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0];
+			edit.focus();
+			fireEvent.click(edit);
+			expect(screen.getByTestId("confirm-modal")).toBeInTheDocument();
+
+			// The reload fails while the confirmation is open.
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			rerenderPage();
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+
+			expect(startEdit).not.toHaveBeenCalled();
+			expect(resetForm).not.toHaveBeenCalled();
+			expect(screen.queryByTestId("confirm-modal")).not.toBeInTheDocument();
+			// The regular cancel path popped the confirmation's history entry, so Back cannot reopen it.
+			expect(modalHistory.entries).not.toContain("medication-unsaved-confirm");
+			// Focus goes to a surviving element, not to the edit button that is disabled now.
+			expect(document.activeElement).toBe(document.querySelector('[data-medication-create="true"]'));
+			rectSpy.mockRestore();
+
+			// After the recovery the same flow works again.
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			rerenderPage();
+			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+			await waitFor(() => expect(startEdit).toHaveBeenCalledTimes(1));
+		});
+
+		it("starts a queued edit from the lists as they are when the confirmation is accepted", async () => {
+			const startEdit = vi.fn();
+			mockContextValue = createMockContext({ meds: mockMeds });
+			mockFormHookValue = createMockFormHook({ formChanged: true, startEdit });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+			fireEvent.click(screen.getAllByRole("button", { name: "medications.list.actionEdit" })[0]);
+
+			const refreshedMedication = { ...mockMeds[0], takenBy: ["Refreshed"] };
+			mockContextValue = createMockContext({ meds: [refreshedMedication] });
+			rerenderPage();
+			fireEvent.click(screen.getByText("common.unsavedChanges.leave"));
+
+			await waitFor(() =>
+				expect(startEdit).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 1, takenBy: ["Refreshed"] }),
+					expect.any(Function)
+				)
+			);
+		});
+
+		it("keeps an open edit form but disables and ignores saving until the refresh succeeded", () => {
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: true });
+			mockFormHookValue = createMockFormHook({ editingId: 1, formChanged: true });
+			fetchMock.mockResolvedValue({ ok: true, json: async () => mockMeds });
+			const { rerenderPage } = renderPage();
+			openNewMedicationForm();
+
+			const save = document.querySelector('button[type="submit"]') as HTMLButtonElement;
+			expect(save).toBeDisabled();
+			fetchMock.mockClear();
+			fireEvent.submit(save.closest("form") as HTMLFormElement);
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(mobileEditModalProps.current?.saveBlocked).toBe(true);
+
+			mockContextValue = createMockContext({ meds: mockMeds, refreshFailed: false });
+			rerenderPage();
+			expect(document.querySelector('button[type="submit"]')).toBeEnabled();
+			expect(mobileEditModalProps.current?.saveBlocked).toBe(false);
+		});
+
+		it("does not block saving a new medication", () => {
+			mockContextValue = createMockContext({ refreshFailed: true });
+			mockFormHookValue = createMockFormHook({ editingId: null, formChanged: true });
+			renderPage();
+			openNewMedicationForm();
+
+			expect(document.querySelector('button[type="submit"]')).toBeEnabled();
+			expect(mobileEditModalProps.current?.saveBlocked).toBe(false);
+		});
 	});
 
 	it("opens unsaved confirm and continues edit after confirmation", async () => {

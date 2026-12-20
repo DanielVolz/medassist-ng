@@ -8,6 +8,7 @@ import "./AppSurfaces.css";
 import { AppHeader } from "./components/AppHeader";
 import { AuthPage, AuthProvider, useAuth } from "./components/Auth";
 import { MobileBottomNavigation } from "./components/MobileBottomNavigation";
+import { StockRefreshFailedNotice } from "./components/StockRefreshFailedNotice";
 import {
 	AppProvider,
 	FeedbackProvider,
@@ -20,6 +21,7 @@ import { useModalHistory } from "./hooks/useModalHistory";
 import { useScrollLock } from "./hooks/useScrollLock";
 import { AppButton } from "./ui/primitives/AppButton";
 import { getMedicationIntakes } from "./utils/intake-schedule";
+import { isSameMedicationRecord } from "./utils/medication-record";
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then((module) => ({ default: module.DashboardPage })));
 const MedicationsPage = lazy(() =>
@@ -258,7 +260,9 @@ function AppContent() {
 	const {
 		// Medications
 		meds,
+		refreshFailed,
 		loadMeds,
+		captureReload,
 		recordAsNeededIntake,
 		undoAsNeededIntake,
 		// Refill
@@ -601,12 +605,7 @@ function AppContent() {
 	useEffect(() => {
 		if (selectedMed) {
 			const updated = meds.find((m) => m.id === selectedMed.id);
-			if (
-				updated &&
-				(updated.packCount !== selectedMed.packCount ||
-					updated.looseTablets !== selectedMed.looseTablets ||
-					updated.updatedAt !== selectedMed.updatedAt)
-			) {
+			if (updated && !isSameMedicationRecord(updated, selectedMed)) {
 				setSelectedMed(updated);
 			}
 		}
@@ -623,11 +622,11 @@ function AppContent() {
 
 	const handleSubmitStockCorrection = async (medId: number) => {
 		if (!stockCorrectionMed) return;
-		await ctx.submitStockCorrection(medId, stockCorrectionMed, loadMeds);
+		await ctx.submitStockCorrection(medId, stockCorrectionMed, captureReload());
 	};
 
 	const handleSubmitRefill = async (medId: number, usePrescription: boolean = false) => {
-		await ctx.submitRefill(medId, loadMeds, usePrescription);
+		await ctx.submitRefill(medId, captureReload(), usePrescription);
 	};
 
 	useEffect(() => {
@@ -757,6 +756,13 @@ function AppContent() {
 				</Suspense>
 			)}
 
+			{/* The detail modal shows this notice itself; everywhere else the stale list needs one outside it. */}
+			{refreshFailed && !selectedMed && (
+				<Box mt="md">
+					<StockRefreshFailedNotice onRetry={() => loadMeds({ silent: true })} />
+				</Box>
+			)}
+
 			<div ref={routeSwipeSurfaceRef} className={classes.routeSwipeSurface} data-testid="main-route-swipe-surface">
 				<Suspense fallback={<RouteLoadingFallback />}>
 					<Routes>
@@ -793,6 +799,8 @@ function AppContent() {
 						onClose={closeMedDetail}
 						onOpenImageLightbox={openImageLightbox}
 						onCloseImageLightbox={closeImageLightbox}
+						refreshFailed={refreshFailed}
+						onRetryRefresh={() => loadMeds({ silent: true })}
 						onOpenRefillModal={openRefillModal}
 						onCloseRefillModal={closeRefillModal}
 						onOpenMedicationEdit={handleOpenMedicationEdit}

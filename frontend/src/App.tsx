@@ -21,6 +21,7 @@ import { useModalHistory } from "./hooks/useModalHistory";
 import { useScrollLock } from "./hooks/useScrollLock";
 import { AppButton } from "./ui/primitives/AppButton";
 import { getMedicationIntakes } from "./utils/intake-schedule";
+import { isSameMedicationRecord } from "./utils/medication-record";
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then((module) => ({ default: module.DashboardPage })));
 const MedicationsPage = lazy(() =>
@@ -603,12 +604,7 @@ function AppContent() {
 	useEffect(() => {
 		if (selectedMed) {
 			const updated = meds.find((m) => m.id === selectedMed.id);
-			if (
-				updated &&
-				(updated.packCount !== selectedMed.packCount ||
-					updated.looseTablets !== selectedMed.looseTablets ||
-					updated.updatedAt !== selectedMed.updatedAt)
-			) {
+			if (updated && !isSameMedicationRecord(updated, selectedMed)) {
 				setSelectedMed(updated);
 			}
 		}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useModalHistory } from "../hooks/useModalHistory";
 import type { useRefill } from "../hooks/useRefill";
 import type { Medication } from "../types";
+import { isSameMedicationRecord } from "../utils/medication-record";
 
 type AppModalsOptions = {
 	meds: Medication[];
@@ -57,12 +58,7 @@ export function useAppModals({ meds, refill }: AppModalsOptions) {
 	useEffect(() => {
 		if (!selectedMed) return;
 		const updated = meds.find((med) => med.id === selectedMed.id);
-		if (
-			updated &&
-			(updated.packCount !== selectedMed.packCount ||
-				updated.looseTablets !== selectedMed.looseTablets ||
-				updated.updatedAt !== selectedMed.updatedAt)
-		) {
+		if (updated && !isSameMedicationRecord(updated, selectedMed)) {
 			setSelectedMed(updated);
 		}
 	}, [meds, selectedMed]);

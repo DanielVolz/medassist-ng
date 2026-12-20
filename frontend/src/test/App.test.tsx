@@ -425,6 +425,53 @@ describe("App", () => {
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
+	it("syncs the selected medication with the applied list entry by content, not by stock fields only", async () => {
+		const selected = {
+			id: 1,
+			name: "Med",
+			packCount: 2,
+			looseTablets: 3,
+			updatedAt: "t",
+			pillsPerBlister: 20,
+			blisters: [],
+			takenBy: [],
+		};
+		const changedPackageSize = { ...selected, pillsPerBlister: 40 };
+		const setSelectedMed = vi.fn();
+		appContextMock = { ...appContextMock, selectedMed: selected, meds: [changedPackageSize], setSelectedMed };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		await screen.findByText("dashboard-page");
+		expect(setSelectedMed).toHaveBeenCalledWith(changedPackageSize);
+	});
+
+	it("does not touch the selected medication when the applied list entry has the same content", async () => {
+		const selected = {
+			id: 1,
+			name: "Med",
+			packCount: 2,
+			looseTablets: 3,
+			updatedAt: "t",
+			pillsPerBlister: 20,
+			blisters: [],
+			takenBy: [],
+		};
+		const setSelectedMed = vi.fn();
+		appContextMock = { ...appContextMock, selectedMed: selected, meds: [{ ...selected }], setSelectedMed };
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		await screen.findByText("dashboard-page");
+		expect(setSelectedMed).not.toHaveBeenCalled();
+	});
+
 	it("navigates through all four mobile destinations and tracks the active route", async () => {
 		render(
 			<MemoryRouter initialEntries={["/dashboard"]}>

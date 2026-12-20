@@ -610,7 +610,7 @@
       "intakeReminders": "Recordatorios de toma",
       "prescriptionReminders": "Recordatorios de receta",
       "enableHint": "Habilita al menos un canal a continuación para recibir notificaciones.",
-      "skipTakenDoses": "Omitir recordatorios para dosis tomadas",
+      "skipTakenDoses": "Omitir recordatorios para dosis tomadas u omitidas",
       "skipTakenDosesTooltip": "No enviar recordatorios de toma para las dosis que ya han sido marcadas como tomadas u omitidas. Si esta opción y la toma automática están habilitadas, no se enviarán recordatorios de toma.",
       "repeatReminders": "Repetir recordatorios de dosis omitidas",
       "repeatRemindersTooltip": "Enviar automáticamente recordatorios repetidos para dosis que no han sido marcadas como tomadas",

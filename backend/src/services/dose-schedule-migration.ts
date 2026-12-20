@@ -202,16 +202,17 @@ export async function migrateDoseIdsForScheduleChange(input: {
 		}
 	}
 
-	// Also clean up dose tracking entries before the earliest new start date. An unparseable start yields NaN and
-	// skips the cleanup instead of deleting history against an unknown boundary.
-	const earliestStartDate = Math.min(
-		...newIntakes.map((intake) => {
+	// Also clean up dose tracking entries before the earliest new start date. Unparseable starts are ignored; when
+	// none is valid the boundary is unknown and the cleanup is skipped instead of deleting history.
+	const validStartDates = newIntakes
+		.map((intake) => {
 			const d = parseLocalDateTime(intake.start);
 			// Use local midnight to compare with the day each dose ID refers to
 			return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 		})
-	);
-	if (!Number.isNaN(earliestStartDate)) {
+		.filter((startDate) => !Number.isNaN(startDate));
+	const earliestStartDate = Math.min(...validStartDates);
+	if (validStartDates.length > 0) {
 		// Re-fetch after possible migrations
 		const updatedDoseRows = await database
 			.select()

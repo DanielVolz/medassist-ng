@@ -355,5 +355,24 @@ describe("dose ID migration on schedule change", () => {
 
 			expect((await readRows(medId)).map((row) => row.doseId)).toEqual([canonicalId(medId, 3)]);
 		});
+
+		it("still removes rows before the earliest valid start when another start cannot be parsed", async () => {
+			const medId = await createMedication();
+			await insertRow(medId, { doseId: canonicalId(medId, 3) });
+			await insertRow(medId, { doseId: canonicalId(medId, 20) });
+
+			await productionDb.withImmediateWriteTransaction(async (transactionDb) => {
+				await migration.migrateDoseIdsForScheduleChange({
+					database: transactionDb,
+					userId: USER_ID,
+					medicationId: medId,
+					oldIntakes: [intake(OLD_START)],
+					newIntakes: [intake("not-a-date"), intake(NEW_START)],
+					log: { warn: vi.fn() },
+				});
+			});
+
+			expect((await readRows(medId)).map((row) => row.doseId)).toEqual([canonicalId(medId, 20)]);
+		});
 	});
 });

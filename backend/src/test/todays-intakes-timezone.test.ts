@@ -18,8 +18,10 @@ const HALF_HOUR_MS = 30 * 60_000;
  */
 const serverZones = ["UTC", "Europe/Berlin", "America/New_York", "Pacific/Auckland"];
 const userZones = ["UTC", "America/Los_Angeles", "Pacific/Auckland", "Pacific/Kiritimati"];
-// Spring-forward and fall-back days of both hemispheres and a year boundary.
-const centerDays = ["2026-03-08", "2026-10-25", "2026-12-31"];
+// Every 2026 clock change of the zones above, with the surrounding hours of the day before and after, plus a year
+// boundary: US spring-forward (Mar 8) and fall-back (Nov 1), EU spring-forward (Mar 29) and fall-back (Oct 25), and
+// Auckland fall-back (Apr 5) and spring-forward (Sep 27).
+const centerDays = ["2026-03-08", "2026-03-29", "2026-04-05", "2026-09-27", "2026-10-25", "2026-11-01", "2026-12-31"];
 const startTimes = ["00:00", "02:30", "23:30"];
 
 function dayKeyOf(day: string): number {

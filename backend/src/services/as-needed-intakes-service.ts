@@ -458,25 +458,45 @@ export async function getAsNeededMutationResponse(
 	};
 }
 
+const DOSE_ID_FILTER_CHUNK_SIZE = 500;
+
+/** The dose IDs of anchor rows. With `doseIds`, only anchors stored under one of those IDs are read. */
 export async function getAsNeededAnchorDoseIds(
 	database: Database,
 	userId: number,
 	doseIds?: string[]
 ): Promise<Set<string>> {
-	if (doseIds?.length === 0) return new Set();
-	const requestedDoseIds = doseIds ? new Set(doseIds) : null;
-	const rows = await database
-		.select({ doseId: doseTracking.doseId })
-		.from(asNeededIntakeEvents)
-		.innerJoin(
-			doseTracking,
-			and(
-				eq(doseTracking.id, asNeededIntakeEvents.doseTrackingId),
-				eq(doseTracking.userId, asNeededIntakeEvents.userId)
+	const readAnchorDoseIds = async (doseIdFilter?: string[]) => {
+		const rows = await database
+			.select({ doseId: doseTracking.doseId })
+			.from(asNeededIntakeEvents)
+			.innerJoin(
+				doseTracking,
+				and(
+					eq(doseTracking.id, asNeededIntakeEvents.doseTrackingId),
+					eq(doseTracking.userId, asNeededIntakeEvents.userId)
+				)
 			)
-		)
-		.where(and(eq(asNeededIntakeEvents.userId, userId), eq(doseTracking.userId, userId)));
-	return new Set(rows.map((row) => row.doseId).filter((doseId) => !requestedDoseIds || requestedDoseIds.has(doseId)));
+			.where(
+				and(
+					eq(asNeededIntakeEvents.userId, userId),
+					eq(doseTracking.userId, userId),
+					doseIdFilter ? inArray(doseTracking.doseId, doseIdFilter) : undefined
+				)
+			);
+		return rows.map((row) => row.doseId);
+	};
+
+	if (!doseIds) return new Set(await readAnchorDoseIds());
+
+	const requestedDoseIds = [...new Set(doseIds)];
+	const anchorDoseIds = new Set<string>();
+	for (let index = 0; index < requestedDoseIds.length; index += DOSE_ID_FILTER_CHUNK_SIZE) {
+		for (const doseId of await readAnchorDoseIds(requestedDoseIds.slice(index, index + DOSE_ID_FILTER_CHUNK_SIZE))) {
+			anchorDoseIds.add(doseId);
+		}
+	}
+	return anchorDoseIds;
 }
 
 export async function neutralizeAsNeededStockEffects(

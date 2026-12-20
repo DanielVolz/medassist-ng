@@ -255,6 +255,21 @@ describe("as-needed intake service", () => {
 		expect(await getAsNeededAnchorDoseIds(db, 2, [`as-needed:${event.eventId}`])).toEqual(new Set());
 	});
 
+	it("finds a requested anchor across lookup chunks and ignores anchors that were not requested", async () => {
+		const medicationId = await seedMedication();
+		const first = await createAsNeededIntake({ userId: 1, medicationId, quantity: 1, idempotencyKey: intentKey() });
+		const second = await createAsNeededIntake({ userId: 1, medicationId, quantity: 1, idempotencyKey: intentKey() });
+		const firstDoseId = `as-needed:${first.eventId}`;
+		const secondDoseId = `as-needed:${second.eventId}`;
+		const fillers = Array.from({ length: 1200 }, (_, index) => `filler-${index}`);
+
+		expect(await getAsNeededAnchorDoseIds(db, 1, [firstDoseId])).toEqual(new Set([firstDoseId]));
+		expect(await getAsNeededAnchorDoseIds(db, 1, [...fillers, firstDoseId])).toEqual(new Set([firstDoseId]));
+		expect(await getAsNeededAnchorDoseIds(db, 1, [firstDoseId, ...fillers, secondDoseId])).toEqual(
+			new Set([firstDoseId, secondDoseId])
+		);
+	});
+
 	const eligibilityFailureTitle = "rejects %s medication eligibility without an anchor or event";
 	it.each([
 		["scheduled", { intakes: [{ usage: 1, every: 1, start: "2099-01-01T08:00:00" }] }, undefined, "NOT_ELIGIBLE"],

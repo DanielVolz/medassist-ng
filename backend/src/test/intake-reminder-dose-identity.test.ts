@@ -74,11 +74,16 @@ function setClock(serverTimezone: string, now: string) {
 	vi.setSystemTime(new Date(now));
 }
 
-async function insertMedication(startTimes: string[], medicationId = MEDICATION_ID, packCount = 10) {
+async function insertMedication(
+	startTimes: string[],
+	medicationId = MEDICATION_ID,
+	packCount = 10,
+	startDate = "2026-12-01"
+) {
 	const intakes = startTimes.map((time) => ({
 		usage: 1,
 		every: 1,
-		start: `2026-12-01T${time}:00.000`,
+		start: `${startDate}T${time}:00.000`,
 		takenBy: null,
 		intakeRemindersEnabled: true,
 	}));
@@ -98,6 +103,19 @@ async function insertDose(doseId: string, state: "taken" | "skipped", takenAtIso
 	await testClient.execute({
 		sql: "INSERT INTO dose_tracking (user_id, dose_id, dismissed, taken_at, taken_source) VALUES (?, ?, ?, ?, 'manual')",
 		args: [USER_ID, doseId, state === "skipped" ? 1 : 0, takenAtSeconds],
+	});
+}
+
+/** An as-needed anchor: a dose row that an as-needed event points at, here under a scheduled dose's identity. */
+async function insertAnchor(doseId: string) {
+	await insertDose(doseId, "taken", "2026-12-20T00:00:00.000Z");
+	const row = await testClient.execute({ sql: "SELECT id FROM dose_tracking WHERE dose_id = ?", args: [doseId] });
+	await testClient.execute({
+		sql: `INSERT INTO as_needed_intake_events (
+			event_id, user_id, medication_id, dose_tracking_id, idempotency_key_hash, request_fingerprint,
+			occurred_at, recorded_at, quantity_milli, quantity_unit
+		) VALUES ('00000000-0000-4000-8000-000000000001', ?, ?, ?, 'key-hash', 'fingerprint', 1, 1, 1000, 'pills')`,
+		args: [USER_ID, MEDICATION_ID, Number(row.rows[0].id)],
 	});
 }
 
@@ -556,6 +574,56 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 			const message = String(sendPushNotificationMock.mock.calls[0][2]);
 			const reminderLines = message.split("\n").filter((line) => line.startsWith("•"));
 			expect(reminderLines).toHaveLength(candidateCount - 2);
+		});
+	});
+
+	describe("as-needed anchors on a scheduled identity", () => {
+		const forms = [
+			{ form: "canonical", doseId: () => canonicalDoseId(20) },
+			{ form: "legacy", doseId: () => legacyDoseId(20) },
+		];
+
+		beforeEach(() => {
+			setClock("Europe/Berlin", "2026-12-20T12:00:00.000Z");
+			expect(legacyDoseId(20)).not.toBe(canonicalDoseId(20));
+		});
+
+		it.each(forms)("does not auto-mark over a $form anchor and warns", async ({ doseId }) => {
+			await insertMedication(["00:30"]);
+			await insertAnchor(doseId());
+
+			const logger = await runCheck({ timezone: "Europe/Berlin" });
+
+			expect(await readDoseRows()).toEqual([{ doseId: doseId(), dismissed: false, takenSource: "manual" }]);
+			expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("reserved anchor"));
+		});
+
+		it.each(forms)("still sends the reminder for a dose whose identity a $form anchor occupies", async ({ doseId }) => {
+			// 12:00Z is 13:00 in Berlin, so the dose at 13:10 server time is due in ten minutes.
+			await insertMedication(["13:10"]);
+			await insertAnchor(doseId());
+
+			await runCheck({ ...pushSettings, timezone: "Europe/Berlin" });
+
+			expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe("auto-mark across the New York fall-back", () => {
+		// 2026-11-01 06:00Z ends daylight time in New York. At 05:30Z New York shows 01:30, and the 06:15Z instant
+		// shows as 01:15, which reads as earlier although it is still 45 minutes away.
+		it("does not mark a dose that is still in the future, and marks it once it is due", async () => {
+			setClock("UTC", "2026-11-01T05:30:00.000Z");
+			await insertMedication(["06:15"], MEDICATION_ID, 10, "2026-10-01");
+
+			await runCheck({ timezone: "America/New_York" });
+			expect(await readDoseRows()).toEqual([]);
+
+			vi.setSystemTime(new Date("2026-11-01T06:15:00.000Z"));
+			await runCheck({ timezone: "America/New_York" });
+			expect(await readDoseRows()).toEqual([
+				{ doseId: `${MEDICATION_ID}-0-${Date.UTC(2026, 10, 1)}`, dismissed: false, takenSource: "automatic" },
+			]);
 		});
 	});
 });

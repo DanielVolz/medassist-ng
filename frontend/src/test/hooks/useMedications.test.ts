@@ -10,7 +10,6 @@ const loggerMock = vi.hoisted(() => ({
 	debug: vi.fn(),
 }));
 const MEDICATIONS_URL = "/api/medications?includeObsolete=true";
-const withSignal = { signal: expect.any(AbortSignal) };
 const authFetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
 vi.mock("../../components/Auth", () => ({ useAuth: () => ({ authFetch: authFetchMock }) }));
@@ -53,7 +52,7 @@ describe("useMedications", () => {
 		});
 
 		await waitFor(() => {
-			expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
+			expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL);
 		});
 	});
 
@@ -86,7 +85,7 @@ describe("useMedications", () => {
 			expect(result.current.meds).toEqual(mockMeds);
 		});
 
-		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
+		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL);
 	});
 
 	it("silently refreshes medication data without toggling global loading", async () => {
@@ -238,185 +237,263 @@ describe("useMedications", () => {
 		expect(result.current.meds).toEqual(freshMeds);
 	});
 
-	describe("overlapping loads", () => {
-		function deferredLoads() {
-			const responses: Array<(meds: unknown) => void> = [];
-			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+	describe("single-flight loading", () => {
+		const fetchMock = () => global.fetch as ReturnType<typeof vi.fn>;
+
+		// Every request stays pending until the test settles it, in the order the requests were made.
+		function deferredRequests() {
+			const requests: Array<{ ok: (meds: unknown) => void; fail: () => void }> = [];
+			fetchMock().mockImplementation(
 				() =>
-					new Promise((resolve) => {
-						responses.push((meds) => resolve({ ok: true, json: () => Promise.resolve(meds) }));
+					new Promise((resolve, reject) => {
+						requests.push({
+							ok: (meds) => resolve({ ok: true, json: () => Promise.resolve(meds) }),
+							fail: () => reject(new Error("offline")),
+						});
 					})
 			);
-			return responses;
+			return requests;
 		}
 
-		it.each([
-			["non-silent", false],
-			["silent", true],
-		])("ignores an older %s response that arrives after the newer one", async (_name, silent) => {
-			const respond = deferredLoads();
-			const oldMeds = [{ id: 1, name: "Old" }];
-			const newMeds = [{ id: 1, name: "New" }];
+		it("never has a second request in flight and runs one trailing request for all later calls", async () => {
+			const requests = deferredRequests();
 			const { result } = renderHook(() => useMedications());
 
-			let older: Promise<MedicationLoadResult> = Promise.resolve("failed");
-			let newer: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let first: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let second: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let third: Promise<MedicationLoadResult> = Promise.resolve("failed");
 			act(() => {
-				older = result.current.loadMeds({ silent });
-				newer = result.current.loadMeds({ silent });
+				first = result.current.loadMeds({ silent: true });
+				second = result.current.loadMeds({ silent: true });
+				third = result.current.loadMeds({ silent: true });
+			});
+			expect(requests).toHaveLength(1);
+			expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL);
+
+			await act(async () => {
+				requests[0].ok([{ id: 1, name: "Old" }]);
+				await first;
+			});
+			expect(result.current.meds).toEqual([{ id: 1, name: "Old" }]);
+			expect(requests).toHaveLength(2);
+
+			await act(async () => {
+				requests[1].ok([{ id: 1, name: "New" }]);
+				await Promise.all([second, third]);
+			});
+			expect(requests).toHaveLength(2);
+			expect(result.current.meds).toEqual([{ id: 1, name: "New" }]);
+			expect(await second).toBe("applied");
+			expect(await third).toBe("applied");
+		});
+
+		it("starts a new request once the queue is idle again", async () => {
+			const requests = deferredRequests();
+			const { result } = renderHook(() => useMedications());
+
+			let load: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				load = result.current.loadMeds({ silent: true });
 			});
 			await act(async () => {
-				respond[1](newMeds);
-				await newer;
+				requests[0].ok([{ id: 1 }]);
+				await load;
 			});
-			expect(result.current.meds).toEqual(newMeds);
-			await act(async () => {
-				respond[0](oldMeds);
-				await older;
+			act(() => {
+				load = result.current.loadMeds({ silent: true });
 			});
 
-			expect(result.current.meds).toEqual(newMeds);
+			expect(requests).toHaveLength(2);
+			await act(async () => {
+				requests[1].ok([{ id: 2 }]);
+				await load;
+			});
+			expect(result.current.meds).toEqual([{ id: 2 }]);
+		});
+
+		it("resolves a caller with the result of the request that served it and keeps the last list on a failed trailing run", async () => {
+			const requests = deferredRequests();
+			const { result } = renderHook(() => useMedications());
+			let first: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let second: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			let third: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			act(() => {
+				first = result.current.loadMeds({ silent: true });
+				second = result.current.loadMeds({ silent: true });
+				third = result.current.loadMeds({ silent: true });
+			});
+
+			await act(async () => {
+				requests[0].ok([{ id: 1, name: "Kept" }]);
+				await first;
+			});
+			expect(await first).toBe("applied");
+			expect(result.current.refreshFailed).toBe(false);
+
+			await act(async () => {
+				requests[1].fail();
+				await Promise.all([second, third]);
+			});
+			expect(await second).toBe("failed");
+			expect(await third).toBe("failed");
+			expect(result.current.meds).toEqual([{ id: 1, name: "Kept" }]);
+			expect(result.current.refreshFailed).toBe(true);
+
+			let retry: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				retry = result.current.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				requests[2].ok([{ id: 1, name: "Fresh" }]);
+				await retry;
+			});
+			expect(await retry).toBe("applied");
+			expect(result.current.refreshFailed).toBe(false);
+			expect(result.current.meds).toEqual([{ id: 1, name: "Fresh" }]);
+		});
+
+		it("shows the global loading state only for runs that a non-silent caller asked for", async () => {
+			const requests = deferredRequests();
+			const { result } = renderHook(() => useMedications());
+			let first: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let trailing: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				first = result.current.loadMeds({ silent: true });
+				void result.current.loadMeds({ silent: true });
+				trailing = result.current.loadMeds();
+			});
+			expect(result.current.loading).toBe(false);
+
+			await act(async () => {
+				requests[0].ok([]);
+				await first;
+			});
+			expect(result.current.loading).toBe(true);
+
+			await act(async () => {
+				requests[1].ok([]);
+				await trailing;
+			});
 			expect(result.current.loading).toBe(false);
 		});
 
-		it("lets a replaced load wait for the newest load and report its outcome", async () => {
-			const respond = deferredLoads();
-			const newMeds = [{ id: 1, name: "New" }];
+		it("keeps the trailing run silent when every joined caller is silent", async () => {
+			const requests = deferredRequests();
 			const { result } = renderHook(() => useMedications());
-			let older: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let first: Promise<MedicationLoadResult> = Promise.resolve("failed");
 			act(() => {
-				older = result.current.loadMeds({ silent: true });
+				first = result.current.loadMeds();
 				void result.current.loadMeds({ silent: true });
 			});
-			let olderOutcome: MedicationLoadResult | undefined;
-			void older.then((outcome) => {
-				olderOutcome = outcome;
-			});
-
-			// The older response arrives first but must neither apply nor settle the older call.
-			await act(async () => {
-				respond[0]([{ id: 1, name: "Old" }]);
-			});
-			expect(olderOutcome).toBeUndefined();
-			expect(result.current.meds).toEqual([]);
+			expect(result.current.loading).toBe(true);
 
 			await act(async () => {
-				respond[1](newMeds);
-				await older;
+				requests[0].ok([]);
+				await first;
 			});
-			expect(olderOutcome).toBe("applied");
-			expect(result.current.meds).toEqual(newMeds);
+			expect(result.current.loading).toBe(false);
+			await act(async () => {
+				requests[1].ok([]);
+			});
+			expect(result.current.loading).toBe(false);
 		});
 
-		it("does not report a failed older load when the newest load was applied", async () => {
-			const respond = deferredLoads();
-			const { result } = renderHook(() => useMedications());
-			let older: Promise<MedicationLoadResult> = Promise.resolve("applied");
-			let newer: Promise<MedicationLoadResult> = Promise.resolve("applied");
-			act(() => {
-				older = result.current.loadMeds({ silent: true });
-				newer = result.current.loadMeds({ silent: true });
-			});
-			await act(async () => {
-				respond[1]([{ id: 1, name: "New" }]);
-				await newer;
-				respond[0]({ not: "array" });
-				await older;
-			});
-
-			expect(result.current.refreshFailed).toBe(false);
-			expect(result.current.meds).toEqual([{ id: 1, name: "New" }]);
-			expect(loggerMock.warn).not.toHaveBeenCalled();
-		});
-
-		it("aborts the request of the older load and treats its rejection as replaced, not as a failure", async () => {
-			const signals: AbortSignal[] = [];
-			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
-				(_url: string, init?: RequestInit) =>
-					new Promise((resolve, reject) => {
-						const signal = init?.signal as AbortSignal;
-						signals.push(signal);
-						signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-						if (signals.length === 2) resolve({ ok: true, json: () => Promise.resolve([{ id: 3 }]) });
-					})
-			);
-			const { result } = renderHook(() => useMedications());
-
-			let outcomes: MedicationLoadResult[] = [];
-			await act(async () => {
-				const older = result.current.loadMeds();
-				const newer = result.current.loadMeds();
-				outcomes = await Promise.all([older, newer]);
-			});
-
-			expect(signals[0].aborted).toBe(true);
-			expect(signals[1].aborted).toBe(false);
-			expect(outcomes).toEqual(["applied", "applied"]);
-			expect(result.current.refreshFailed).toBe(false);
-			expect(loggerMock.warn).not.toHaveBeenCalled();
-		});
-
-		it.each([
-			["non-silent", false],
-			["silent", true],
-		])(
-			"drops a late %s response after the state was cleared and keeps the next identity's list",
-			async (_name, silent) => {
-				const respond = deferredLoads();
+		describe("when the state is cleared", () => {
+			it.each([
+				[
+					"succeeds",
+					(request: { ok: (meds: unknown) => void; fail: () => void }) => request.ok([{ id: 1, name: "Previous" }]),
+				],
+				["fails", (request: { ok: (meds: unknown) => void; fail: () => void }) => request.fail()],
+			])("drops the late response of the previous identity when it %s", async (_name, settle) => {
+				const requests = deferredRequests();
 				const { result } = renderHook(() => useMedications());
-				let previousIdentityLoad: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				let previous: Promise<MedicationLoadResult> = Promise.resolve("failed");
 				act(() => {
-					previousIdentityLoad = result.current.loadMeds({ silent });
+					previous = result.current.loadMeds();
 				});
 				act(() => {
 					result.current.clearMedicationsState();
 				});
 				expect(result.current.loading).toBe(false);
+				// The caller of the old identity is released at once instead of waiting for the request.
+				expect(await previous).toBe("superseded");
 
-				let nextIdentityLoad: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				let next: Promise<MedicationLoadResult> = Promise.resolve("failed");
 				act(() => {
-					nextIdentityLoad = result.current.loadMeds();
+					next = result.current.loadMeds();
+				});
+				expect(requests).toHaveLength(2);
+				await act(async () => {
+					requests[1].ok([{ id: 2, name: "Next" }]);
+					await next;
 				});
 				await act(async () => {
-					respond[1]([{ id: 2, name: "Next identity" }]);
-					await nextIdentityLoad;
+					settle(requests[0]);
 				});
-				let outcome: MedicationLoadResult | undefined;
+
+				expect(await next).toBe("applied");
+				expect(result.current.meds).toEqual([{ id: 2, name: "Next" }]);
+				expect(result.current.refreshFailed).toBe(false);
+				expect(result.current.loading).toBe(false);
+				expect(loggerMock.warn).not.toHaveBeenCalled();
+			});
+
+			it("does not run a queued trailing request of the previous identity and does not leak it into the next one", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				let running: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				let queued: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					running = result.current.loadMeds({ silent: true });
+					queued = result.current.loadMeds({ silent: true });
+				});
+				act(() => {
+					result.current.clearMedicationsState();
+				});
+				expect(await running).toBe("superseded");
+				expect(await queued).toBe("superseded");
+
+				let next: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					next = result.current.loadMeds({ silent: true });
+				});
 				await act(async () => {
-					respond[0]([{ id: 1, name: "Previous identity" }]);
-					outcome = await previousIdentityLoad;
+					requests[0].ok([{ id: 1, name: "Previous" }]);
+				});
+				expect(requests).toHaveLength(2);
+				await act(async () => {
+					requests[1].ok([{ id: 2, name: "Next" }]);
+					await next;
 				});
 
-				expect(outcome).toBe("superseded");
-				expect(result.current.meds).toEqual([{ id: 2, name: "Next identity" }]);
-			}
-		);
-
-		it("does not repopulate or flag a failure after logout when the late response fails", async () => {
-			(global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
-				(_url: string, init: RequestInit) =>
-					new Promise((_resolve, reject) => {
-						(init.signal as AbortSignal).addEventListener("abort", () => reject(new Error("aborted")));
-					})
-			);
-			const { result } = renderHook(() => useMedications());
-			let pendingLoad: Promise<MedicationLoadResult> = Promise.resolve("applied");
-			act(() => {
-				pendingLoad = result.current.loadMeds();
-			});
-			act(() => {
-				result.current.clearMedicationsState();
-			});
-			let outcome: MedicationLoadResult | undefined;
-			await act(async () => {
-				outcome = await pendingLoad;
+				// No trailing request for the old caller, neither before nor after the new identity's request.
+				expect(requests).toHaveLength(2);
+				expect(result.current.meds).toEqual([{ id: 2, name: "Next" }]);
 			});
 
-			expect(outcome).toBe("superseded");
-			expect(result.current.meds).toEqual([]);
-			expect(result.current.refreshFailed).toBe(false);
-			expect(result.current.loading).toBe(false);
-			expect(loggerMock.warn).not.toHaveBeenCalled();
+			it("ends a StrictMode style clear, load, clear, load with exactly the new identity's data", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				const effectLoads: Array<Promise<MedicationLoadResult>> = [];
+				act(() => {
+					result.current.clearMedicationsState();
+					effectLoads.push(result.current.loadMeds());
+					result.current.clearMedicationsState();
+					effectLoads.push(result.current.loadMeds());
+				});
+				expect(requests).toHaveLength(2);
+
+				await act(async () => {
+					requests[1].ok([{ id: 2, name: "Identity" }]);
+					requests[0].ok([{ id: 1, name: "Discarded" }]);
+					await Promise.all(effectLoads);
+				});
+
+				expect(await Promise.all(effectLoads)).toEqual(["superseded", "applied"]);
+				expect(result.current.meds).toEqual([{ id: 2, name: "Identity" }]);
+				expect(result.current.loading).toBe(false);
+			});
 		});
 	});
 
@@ -461,7 +538,7 @@ describe("useMedications", () => {
 		});
 
 		expect(authFetchMock).toHaveBeenCalledWith("/api/medications/5", { method: "DELETE" });
-		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL, withSignal);
+		expect(authFetchMock).toHaveBeenCalledWith(MEDICATIONS_URL);
 		expect(mockResetForm).toHaveBeenCalled();
 	});
 

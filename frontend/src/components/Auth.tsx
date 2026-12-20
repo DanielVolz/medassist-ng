@@ -95,11 +95,6 @@ function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-// A request the caller cancelled (superseded load, identity switch) is not a failure and must not be logged as one.
-function isAbortedRequest(init?: RequestInit): boolean {
-	return init?.signal?.aborted === true;
-}
-
 function isPollingRequest(path: string, method: string): boolean {
 	if (method !== "GET") return false;
 	return path === "/api/doses/taken" || /^\/api\/share\/[^/]+\/doses$/.test(path);
@@ -524,9 +519,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				res = await fetch(input, options);
 			} catch (error) {
 				const details = { method, path, correlationId, error: getErrorMessage(error) };
-				if (isAbortedRequest(options)) {
-					log.debug("[Auth] API request aborted", details);
-				} else if (isPollingRequest(path, method)) {
+				if (isPollingRequest(path, method)) {
 					log.debug("[Auth] API polling request failed", details);
 				} else {
 					log.error("[Auth] API request failed", details);
@@ -544,12 +537,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 					try {
 						res = await fetch(input, options);
 					} catch (error) {
-						const details = { method, path, correlationId, error: getErrorMessage(error) };
-						if (isAbortedRequest(options)) {
-							log.debug("[Auth] API retry request aborted", details);
-						} else {
-							log.error("[Auth] API retry request failed", details);
-						}
+						log.error("[Auth] API retry request failed", {
+							method,
+							path,
+							correlationId,
+							error: getErrorMessage(error),
+						});
 						throw error;
 					}
 					if (res.ok) {

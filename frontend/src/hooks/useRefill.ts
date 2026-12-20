@@ -87,18 +87,21 @@ export function useRefill(): UseRefillReturn {
 	const historyRequestRef = useRef(0);
 	// Same purpose for the stock correction dialog and its submit.
 	const editStockGenerationRef = useRef(0);
-	// True while the correction dialog shows the floored prefill of a stock below one whole unit (for example
-	// 0.7 tablets) and the user has not edited any field. Saving those untouched zeros would take the zero-reset
-	// path and wipe the remaining medication, and the integer-only stock-adjustment endpoint cannot keep a
-	// fraction, so an untouched save sends nothing. Any user edit clears it, even one that returns to the
-	// prefilled values, because that is an explicit request to clear the fractional stock.
-	const editStockUntouchedRemainderRef = useRef(false);
+	// Set when the correction dialog opens on a stock below one whole unit (for example 0.7 tablets), which
+	// the floored prefill shows as 0. Saving those untouched values would take the zero-reset path and wipe
+	// the remaining medication, and the integer-only stock-adjustment endpoint cannot keep a fraction, so
+	// an unchanged save sends nothing. Holds the prefilled values to detect that; null otherwise.
+	const editStockUnflooredPrefillRef = useRef<{
+		fullBlisters: number;
+		partialPills: number;
+		loosePills: number;
+	} | null>(null);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
-	const [editStockFullBlisters, setEditStockFullBlistersValue] = useState(0);
-	const [editStockPartialBlisterPills, setEditStockPartialBlisterPillsValue] = useState(0);
-	const [editStockLoosePills, setEditStockLoosePillsValue] = useState(0);
+	const [editStockFullBlisters, setEditStockFullBlisters] = useState(0);
+	const [editStockPartialBlisterPills, setEditStockPartialBlisterPills] = useState(0);
+	const [editStockLoosePills, setEditStockLoosePills] = useState(0);
 	const [editStockSaving, setEditStockSaving] = useState(false);
 	const [editStockMedication, setEditStockMedication] = useState<Medication | null>(null);
 
@@ -121,20 +124,6 @@ export function useRefill(): UseRefillReturn {
 		setUsePrescriptionRefillValue(value);
 	}, []);
 
-	// Only these setters are user edits; the prefill and the reset assign the raw state setters directly.
-	const setEditStockFullBlisters: UseRefillReturn["setEditStockFullBlisters"] = useCallback((value) => {
-		editStockUntouchedRemainderRef.current = false;
-		setEditStockFullBlistersValue(value);
-	}, []);
-	const setEditStockPartialBlisterPills: UseRefillReturn["setEditStockPartialBlisterPills"] = useCallback((value) => {
-		editStockUntouchedRemainderRef.current = false;
-		setEditStockPartialBlisterPillsValue(value);
-	}, []);
-	const setEditStockLoosePills: UseRefillReturn["setEditStockLoosePills"] = useCallback((value) => {
-		editStockUntouchedRemainderRef.current = false;
-		setEditStockLoosePillsValue(value);
-	}, []);
-
 	const resetRefillForm = useCallback(() => {
 		refillGenerationRef.current += 1;
 		setRefillPacksValue(1);
@@ -152,10 +141,9 @@ export function useRefill(): UseRefillReturn {
 		setRefillHistoryExpanded(false);
 		editStockGenerationRef.current += 1;
 		setShowEditStockModal(false);
-		editStockUntouchedRemainderRef.current = false;
-		setEditStockFullBlistersValue(0);
-		setEditStockPartialBlisterPillsValue(0);
-		setEditStockLoosePillsValue(0);
+		setEditStockFullBlisters(0);
+		setEditStockPartialBlisterPills(0);
+		setEditStockLoosePills(0);
 		setEditStockSaving(false);
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
@@ -190,7 +178,6 @@ export function useRefill(): UseRefillReturn {
 	const { closeModal: closeRefillModal } = useModalHistory(showRefillModal, "refill", dismissRefillModal);
 	const dismissEditStockModal = useCallback(() => {
 		editStockGenerationRef.current += 1;
-		editStockUntouchedRemainderRef.current = false;
 		setShowEditStockModal(false);
 		setEditStockSaving(false);
 	}, []);
@@ -262,7 +249,13 @@ export function useRefill(): UseRefillReturn {
 	const submitStockCorrection = useCallback(
 		async (medId: number, selectedMed: Medication, loadMeds: () => void) => {
 			if (!selectedMed) return;
-			if (editStockUntouchedRemainderRef.current) {
+			const unflooredPrefill = editStockUnflooredPrefillRef.current;
+			if (
+				unflooredPrefill !== null &&
+				unflooredPrefill.fullBlisters === editStockFullBlisters &&
+				unflooredPrefill.partialPills === editStockPartialBlisterPills &&
+				unflooredPrefill.loosePills === editStockLoosePills
+			) {
 				closeEditStockModal();
 				return;
 			}
@@ -440,10 +433,10 @@ export function useRefill(): UseRefillReturn {
 		// Pre-fill with current values
 		const loosePills = isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose;
 		const hasUnflooredRemainder = currentStock === 0 && (medCoverage?.medsLeft ?? dbTotal) > 0;
-		editStockUntouchedRemainderRef.current = hasUnflooredRemainder;
-		setEditStockFullBlistersValue(fullBlisters);
-		setEditStockPartialBlisterPillsValue(partialPills);
-		setEditStockLoosePillsValue(loosePills);
+		editStockUnflooredPrefillRef.current = hasUnflooredRemainder ? { fullBlisters, partialPills, loosePills } : null;
+		setEditStockFullBlisters(fullBlisters);
+		setEditStockPartialBlisterPills(partialPills);
+		setEditStockLoosePills(loosePills);
 		setShowEditStockModal(true);
 	}, []);
 

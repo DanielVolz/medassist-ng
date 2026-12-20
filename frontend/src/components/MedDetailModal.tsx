@@ -821,11 +821,7 @@ export function MedDetailModal({
 					);
 				})()}
 
-				{refreshFailed && (
-					<Alert mt="sm" color="yellow" variant="light">
-						{t("refill.stockRefreshFailed.message")}
-					</Alert>
-				)}
+				{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 
 				<AppModalFooter>
 					<AppButton type="button" tone="secondary" onClick={onCloseEditStockModal}>
@@ -1431,11 +1427,7 @@ export function MedDetailModal({
 						</Alert>
 					)}
 
-					{refreshFailed && (
-						<Alert mt="sm" color="yellow" variant="light">
-							{t("refill.stockRefreshFailed.message")}
-						</Alert>
-					)}
+					{refreshFailed && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={detailModalRef} />}
 
 					<AppModalFooter>
 						<AppButton type="button" tone="secondary" onClick={onCloseRefillModal}>

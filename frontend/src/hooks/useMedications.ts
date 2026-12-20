@@ -27,6 +27,18 @@ interface LoadQueue {
 	next: LoadBatch | null;
 }
 
+// A request that has not answered within this time ends its batch as failed, so a hung connection cannot keep
+// every later load waiting behind it. The late response is ignored; nothing is aborted.
+const LOAD_DEADLINE_MS = 15_000;
+
+function withDeadline<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(new Error(`Timed out after ${milliseconds} ms`)), milliseconds);
+	});
+	return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
 function createBatch(silent: boolean): LoadBatch {
 	let resolve!: (result: MedicationLoadResult) => void;
 	const promise = new Promise<MedicationLoadResult>((resolvePromise) => {
@@ -85,18 +97,23 @@ export function useMedications(): UseMedicationsReturn {
 	const requestMedications = useCallback(
 		async (queue: LoadQueue): Promise<MedicationLoadResult> => {
 			const isCurrent = () => queue === queueRef.current;
-			try {
+			const fetchList = async (): Promise<unknown> => {
 				const res = await authFetch("/api/medications?includeObsolete=true");
 				if (!res.ok) {
 					throw new Error(`HTTP ${res.status}`);
 				}
-				const data: unknown = await res.json();
+				return res.json();
+			};
+			try {
+				// Only the request that wins the race reaches the code below, so a late response cannot apply.
+				const data = await withDeadline(fetchList(), LOAD_DEADLINE_MS);
 				if (!isCurrent()) return "superseded";
 				if (!isMedicationList(data)) {
 					throw new Error("Invalid medications payload");
 				}
 				setMeds(data);
-				setRefreshFailed(false);
+				// A newer load is already waiting and may have seen newer data than this response.
+				if (queue.next === null) setRefreshFailed(false);
 				return "applied";
 			} catch (error: unknown) {
 				if (!isCurrent()) return "superseded";

@@ -1055,7 +1055,7 @@
     },
     "stockRefreshFailed": {
       "title": "Stock may be out of date",
-      "message": "The latest medication data could not be loaded, so the stock shown may be outdated. Refill and stock correction are paused until it has been refreshed."
+      "message": "The latest medication data could not be loaded, so the stock shown may be outdated. Refill, stock correction, editing existing medications and saving them are paused until it has been refreshed."
     },
     "packs": "Packs to add",
     "pillsToAdd": "Pills to add",

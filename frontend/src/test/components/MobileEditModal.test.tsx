@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FormEvent } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MedicationEnrichmentViewModel } from "../../components/MedicationEnrichmentSection";
@@ -480,6 +480,24 @@ describe("MobileEditModal", () => {
 		rerender(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={false} />);
 		expect(saveBtn()).toBeEnabled();
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("moves focus into the dialog after a successful retry of the stale-data notice", async () => {
+		render(<MobileEditModal {...defaultProps} editingId={1} formChanged={true} saveBlocked={true} />);
+		// The focus trap settles its own initial focus first.
+		await act(async () => {
+			await new Promise((resolve) => window.setTimeout(resolve, 100));
+		});
+
+		const retry = screen.getByRole("button", { name: "common.retry" });
+		retry.focus();
+		await act(async () => {
+			fireEvent.click(retry);
+		});
+
+		const form = document.querySelector("form") as HTMLFormElement;
+		expect(form).toHaveAttribute("tabindex", "-1");
+		expect(document.activeElement).toBe(form);
 	});
 
 	it("keeps save available when validation errors need correction", () => {

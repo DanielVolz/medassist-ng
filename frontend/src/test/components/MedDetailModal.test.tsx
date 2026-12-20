@@ -728,11 +728,13 @@ describe("MedDetailModal actions", () => {
 
 	it("keeps an open refill dialog but disables its submit while the stock is outdated", () => {
 		const onSubmitRefill = vi.fn();
+		const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
 		render(
 			<MedDetailModal
 				{...defaultProps}
 				showRefillModal={true}
 				refillPacks={1}
+				onRetryRefresh={onRetryRefresh}
 				onSubmitRefill={onSubmitRefill}
 				refreshFailed={true}
 			/>
@@ -742,16 +744,20 @@ describe("MedDetailModal actions", () => {
 		const submit = within(dialog).getByRole("button", { name: "refill.button" });
 		expect(submit).toBeDisabled();
 		expect(within(dialog).getByText("refill.stockRefreshFailed.message")).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "common.retry" }));
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
 		fireEvent.click(submit);
 		expect(onSubmitRefill).not.toHaveBeenCalled();
 	});
 
 	it("keeps an open stock correction dialog but disables its submit while the stock is outdated", () => {
 		const onSubmitStockCorrection = vi.fn();
+		const onRetryRefresh = vi.fn(async (): Promise<MedicationLoadResult> => "failed");
 		render(
 			<MedDetailModal
 				{...defaultProps}
 				showEditStockModal={true}
+				onRetryRefresh={onRetryRefresh}
 				onSubmitStockCorrection={onSubmitStockCorrection}
 				refreshFailed={true}
 			/>
@@ -761,7 +767,10 @@ describe("MedDetailModal actions", () => {
 		expect(submit).toBeDisabled();
 		fireEvent.click(submit);
 		expect(onSubmitStockCorrection).not.toHaveBeenCalled();
-		expect(screen.getAllByText("refill.stockRefreshFailed.message").length).toBeGreaterThan(0);
+		// The notice behind the dialog is out of reach, so the dialog carries its own retry.
+		const retries = screen.getAllByRole("button", { name: "common.retry" });
+		fireEvent.click(retries[retries.length - 1]);
+		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
 	});
 
 	describe("focus after a successful retry", () => {

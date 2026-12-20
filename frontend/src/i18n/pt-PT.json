@@ -604,7 +604,7 @@
     },
     "stockRefreshFailed": {
       "title": "A reserva pode estar desatualizada",
-      "message": "Não foi possível carregar os dados mais recentes dos medicamentos, por isso a reserva apresentada pode estar desatualizada. O reabastecimento e a correção da reserva ficam em pausa até os dados serem atualizados."
+      "message": "Não foi possível carregar os dados mais recentes dos medicamentos, por isso a reserva apresentada pode estar desatualizada. O reabastecimento, a correção da reserva, a edição de medicamentos existentes e o seu registo ficam em pausa até os dados serem atualizados."
     },
     "packs": "Caixas para adicionar",
     "pillsToAdd": "Comprimidos para adicionar",

@@ -180,6 +180,19 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	}, []);
 	const { closeModal: closeEditStockModal } = useModalHistory(showEditStockModal, "editStock", dismissEditStockModal);
 
+	// A dialog that was open when the reload failed still holds the old stock, so it would save that baseline
+	// after the recovery. Instead of tracking which fields the user touched, the recovery closes both dialogs and
+	// the user reopens them with the fresh stock. This also drops a pending "unknown outcome" notice of the refill
+	// dialog, which the fresh stock has made obsolete.
+	const previousRefreshFailedRef = useRef(refreshFailed);
+	useEffect(() => {
+		const recovered = previousRefreshFailedRef.current && !refreshFailed;
+		previousRefreshFailedRef.current = refreshFailed;
+		if (!recovered) return;
+		if (showRefillModalRef.current) closeRefillModal();
+		if (showEditStockModalRef.current) closeEditStockModal();
+	}, [refreshFailed, closeRefillModal, closeEditStockModal]);
+
 	// Submit a refill
 	const submitRefill = useCallback(
 		async (medId: number, loadMeds: LoadMedications, usePrescription: boolean = false) => {

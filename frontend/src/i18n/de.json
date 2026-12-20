@@ -1055,7 +1055,7 @@
     },
     "stockRefreshFailed": {
       "title": "Bestand möglicherweise veraltet",
-      "message": "Die aktuellen Medikamentendaten konnten nicht geladen werden, daher ist der angezeigte Bestand eventuell veraltet. Nachfüllen und Bestandskorrektur sind pausiert, bis die Daten aktualisiert wurden."
+      "message": "Die aktuellen Medikamentendaten konnten nicht geladen werden, daher ist der angezeigte Bestand eventuell veraltet. Nachfüllen, Bestandskorrektur sowie das Bearbeiten und Speichern bestehender Medikamente sind pausiert, bis die Daten aktualisiert wurden."
     },
     "packs": "Packungen hinzufügen",
     "pillsToAdd": "Tabletten hinzufügen",

@@ -1055,7 +1055,7 @@
     },
     "stockRefreshFailed": {
       "title": "Es posible que el stock esté desactualizado",
-      "message": "No se pudieron cargar los datos más recientes de los medicamentos, por lo que el stock mostrado puede estar desactualizado. La reposición y la corrección de stock quedan en pausa hasta que se actualicen los datos."
+      "message": "No se pudieron cargar los datos más recientes de los medicamentos, por lo que el stock mostrado puede estar desactualizado. La reposición, la corrección de stock, la edición de medicamentos existentes y su guardado quedan en pausa hasta que se actualicen los datos."
     },
     "packs": "Cajas a añadir",
     "pillsToAdd": "Pastillas a añadir",

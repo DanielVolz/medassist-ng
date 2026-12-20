@@ -1404,6 +1404,59 @@ describe("useRefill", () => {
 			expect(requestsWithMethod("PATCH")).toHaveLength(1);
 		});
 
+		it("closes an open correction dialog when the recovery applies fresh stock, and the reopened dialog shows it", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			const staleStock = result.current.refill.editStockPartialBlisterPills;
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(true);
+			expect(result.current.refill.showEditStockModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.meds.refreshFailed).toBe(false);
+			expect(result.current.refill.showEditStockModal).toBe(false);
+
+			act(() => result.current.refill.openEditStockModal(result.current.meds.meds[0], coverage));
+			expect(result.current.refill.showEditStockModal).toBe(true);
+			expect(result.current.refill.editStockPartialBlisterPills).not.toBe(staleStock);
+		});
+
+		it("closes an open refill dialog when the recovery applies fresh stock", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openRefillModal());
+			setServer(200, () => json({}, 503));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+			expect(result.current.refill.showRefillModal).toBe(true);
+
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showRefillModal).toBe(false);
+			act(() => result.current.refill.openRefillModal());
+			expect(result.current.refill.showRefillModal).toBe(true);
+		});
+
+		it("leaves open dialogs alone when no reload failed before", async () => {
+			const { result, setServer } = await renderLoaded();
+			act(() => result.current.refill.openEditStockModal(staleMed, coverage));
+			setServer(200, () => json([freshMed]));
+			await act(async () => {
+				await result.current.meds.loadMeds({ silent: true });
+			});
+
+			expect(result.current.refill.showEditStockModal).toBe(true);
+		});
+
 		it("does not block the dialogs when the refill is rejected without a reload", async () => {
 			const { result, setServer } = await renderLoaded();
 			setServer(409, () => json([staleMed]));

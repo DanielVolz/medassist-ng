@@ -241,6 +241,7 @@ export function MobileEditModal({
 		}
 	}, []);
 
+	const formRef = useRef<HTMLFormElement | null>(null);
 	const fieldsetRef = useRef<HTMLFieldSetElement | null>(null);
 	const tabStripRef = useRef<HTMLDivElement | null>(null);
 	const tabViewportRef = useRef<HTMLDivElement | null>(null);
@@ -487,6 +488,8 @@ export function MobileEditModal({
 			withCloseButton
 		>
 			<form
+				ref={formRef}
+				tabIndex={-1}
 				className={[classes.form, "form-grid"].join(" ")}
 				autoComplete="off"
 				spellCheck={false}
@@ -504,7 +507,7 @@ export function MobileEditModal({
 					onSaveMedication(e);
 				}}
 			>
-				{saveBlocked && <StockRefreshFailedNotice onRetry={onRetryRefresh} />}
+				{saveBlocked && <StockRefreshFailedNotice onRetry={onRetryRefresh} focusTargetRef={formRef} />}
 				<div className={classes.tabList} role="tablist" aria-label={t("form.sections.ariaLabel")} ref={tabStripRef}>
 					{MOBILE_TAB_ORDER.map((tab) => (
 						<button

@@ -398,6 +398,134 @@ describe("useMedications", () => {
 			expect(result.current.loading).toBe(false);
 		});
 
+		it("keeps refreshFailed after a successful run while a newer load is waiting behind it", async () => {
+			const requests = deferredRequests();
+			const { result } = renderHook(() => useMedications());
+			let failing: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			act(() => {
+				failing = result.current.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				requests[0].fail();
+				await failing;
+			});
+			expect(result.current.refreshFailed).toBe(true);
+
+			// The retry loads a snapshot from before the mutation whose own reload queues up behind it.
+			let retry: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			let mutationReload: Promise<MedicationLoadResult> = Promise.resolve("failed");
+			act(() => {
+				retry = result.current.loadMeds({ silent: true });
+				mutationReload = result.current.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				requests[1].ok([{ id: 1, name: "Before mutation" }]);
+				await retry;
+			});
+			expect(result.current.meds).toEqual([{ id: 1, name: "Before mutation" }]);
+			expect(result.current.refreshFailed).toBe(true);
+
+			await act(async () => {
+				requests[2].ok([{ id: 1, name: "After mutation" }]);
+				await mutationReload;
+			});
+			expect(result.current.refreshFailed).toBe(false);
+			expect(result.current.meds).toEqual([{ id: 1, name: "After mutation" }]);
+		});
+
+		it("keeps refreshFailed when the waiting newer load fails after a successful run", async () => {
+			const requests = deferredRequests();
+			const { result } = renderHook(() => useMedications());
+			let first: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			let second: Promise<MedicationLoadResult> = Promise.resolve("applied");
+			act(() => {
+				first = result.current.loadMeds({ silent: true });
+				second = result.current.loadMeds({ silent: true });
+			});
+			await act(async () => {
+				requests[0].ok([{ id: 1 }]);
+				await first;
+			});
+			await act(async () => {
+				requests[1].fail();
+				await second;
+			});
+
+			expect(result.current.refreshFailed).toBe(true);
+		});
+
+		describe("deadline", () => {
+			beforeEach(() => {
+				vi.useFakeTimers();
+			});
+			afterEach(() => {
+				vi.useRealTimers();
+			});
+
+			it("ends a hung request as failed, keeps the list, and lets a later load run without being overwritten by the late response", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				let hung: Promise<MedicationLoadResult> = Promise.resolve("applied");
+				let waiting: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					hung = result.current.loadMeds({ silent: true });
+					waiting = result.current.loadMeds({ silent: true });
+				});
+				expect(requests).toHaveLength(1);
+
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(14_999);
+				});
+				expect(requests).toHaveLength(1);
+				expect(result.current.refreshFailed).toBe(false);
+
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(1);
+				});
+				expect(await hung).toBe("failed");
+				expect(result.current.refreshFailed).toBe(true);
+				expect(loggerMock.warn).toHaveBeenCalledWith(
+					"[useMedications] load medications failed",
+					expect.objectContaining({ error: expect.stringContaining("Timed out") })
+				);
+				// The waiting caller now gets its own request.
+				expect(requests).toHaveLength(2);
+
+				await act(async () => {
+					requests[1].ok([{ id: 1, name: "Fresh" }]);
+					await waiting;
+				});
+				expect(await waiting).toBe("applied");
+				expect(result.current.refreshFailed).toBe(false);
+
+				// The response of the request that timed out arrives late and must be ignored.
+				await act(async () => {
+					requests[0].ok([{ id: 1, name: "Late and old" }]);
+					await vi.advanceTimersByTimeAsync(0);
+				});
+				expect(result.current.meds).toEqual([{ id: 1, name: "Fresh" }]);
+				expect(result.current.refreshFailed).toBe(false);
+			});
+
+			it("does not time out a request that answers in time", async () => {
+				const requests = deferredRequests();
+				const { result } = renderHook(() => useMedications());
+				let load: Promise<MedicationLoadResult> = Promise.resolve("failed");
+				act(() => {
+					load = result.current.loadMeds({ silent: true });
+				});
+				await act(async () => {
+					requests[0].ok([{ id: 1 }]);
+					await load;
+					await vi.advanceTimersByTimeAsync(60_000);
+				});
+
+				expect(await load).toBe("applied");
+				expect(result.current.refreshFailed).toBe(false);
+				expect(loggerMock.warn).not.toHaveBeenCalled();
+			});
+		});
+
 		describe("when the state is cleared", () => {
 			it.each([
 				[

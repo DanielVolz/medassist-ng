@@ -39,7 +39,7 @@ export interface AppContextValue {
 	saving: boolean;
 	setSaving: React.Dispatch<React.SetStateAction<boolean>>;
 	uploadingImage: boolean;
-	loadMeds: (options?: { silent?: boolean }) => Promise<void>;
+	loadMeds: (options?: { silent?: boolean }) => Promise<boolean>;
 	deleteMed: (id: number, editingId: number | null, resetForm: () => void) => Promise<void>;
 	uploadMedImage: (medId: number, file: File) => Promise<void>;
 	deleteMedImage: (medId: number) => Promise<void>;
@@ -162,7 +162,7 @@ export interface AppContextValue {
 	loadRefillHistory: (medId: number) => Promise<void>;
 	submitRefill: (
 		medId: number,
-		loadMeds: (options?: { silent?: boolean }) => void,
+		loadMeds: (options?: { silent?: boolean }) => Promise<boolean>,
 		usePrescription?: boolean
 	) => Promise<void>;
 	submitStockCorrection: (medId: number, selectedMed: Medication, loadMeds: () => void) => Promise<void>;

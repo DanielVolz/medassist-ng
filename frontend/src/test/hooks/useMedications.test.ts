@@ -89,7 +89,7 @@ describe("useMedications", () => {
 		);
 
 		const { result } = renderHook(() => useMedications());
-		let refresh: Promise<void> | undefined;
+		let refresh: Promise<boolean> | undefined;
 		act(() => {
 			refresh = result.current.loadMeds({ silent: true });
 		});
@@ -156,6 +156,126 @@ describe("useMedications", () => {
 		});
 
 		expect(result.current.meds).toEqual([]);
+	});
+
+	describe("overlapping loads", () => {
+		type FakeResponse = { ok: boolean; json: () => Promise<unknown> };
+
+		function deferLoad() {
+			let resolve: (response: FakeResponse) => void = () => {};
+			(global.fetch as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+				new Promise<FakeResponse>((res) => {
+					resolve = res;
+				})
+			);
+			return (meds: unknown[]) => resolve({ ok: true, json: () => Promise.resolve(meds) });
+		}
+
+		const olderMeds = [{ id: 1, name: "Older snapshot" }];
+		const newerMeds = [{ id: 1, name: "Newer snapshot" }];
+
+		it.each([
+			["silent", { silent: true }],
+			["visible", {}],
+		])("keeps the newer stock when an older %s response arrives last", async (_name, options) => {
+			const resolveOlder = deferLoad();
+			const resolveNewer = deferLoad();
+			const { result } = renderHook(() => useMedications());
+			let older: Promise<boolean> = Promise.resolve(false);
+			let newer: Promise<boolean> = Promise.resolve(false);
+			act(() => {
+				older = result.current.loadMeds(options);
+				newer = result.current.loadMeds(options);
+			});
+
+			await act(async () => {
+				resolveNewer(newerMeds);
+				await newer;
+			});
+			expect(result.current.meds).toEqual(newerMeds);
+			await act(async () => {
+				resolveOlder(olderMeds);
+				await older;
+			});
+
+			expect(result.current.meds).toEqual(newerMeds);
+			expect(result.current.loading).toBe(false);
+			await expect(newer).resolves.toBe(true);
+			await expect(older).resolves.toBe(false);
+		});
+
+		it("does not end the loading flag when an older visible load is replaced by a pending one", async () => {
+			const resolveOlder = deferLoad();
+			const resolveNewer = deferLoad();
+			const { result } = renderHook(() => useMedications());
+			let older: Promise<boolean> = Promise.resolve(false);
+			let newer: Promise<boolean> = Promise.resolve(false);
+			act(() => {
+				older = result.current.loadMeds();
+				newer = result.current.loadMeds();
+			});
+
+			await act(async () => {
+				resolveOlder(olderMeds);
+				await older;
+			});
+			expect(result.current.loading).toBe(true);
+			expect(result.current.meds).toEqual([]);
+
+			await act(async () => {
+				resolveNewer(newerMeds);
+				await newer;
+			});
+			expect(result.current.loading).toBe(false);
+			expect(result.current.meds).toEqual(newerMeds);
+		});
+
+		it("drops a response that arrives after the medications state was cleared", async () => {
+			const resolveLoad = deferLoad();
+			const { result } = renderHook(() => useMedications());
+			let load: Promise<boolean> = Promise.resolve(false);
+			act(() => {
+				load = result.current.loadMeds();
+			});
+			act(() => result.current.clearMedicationsState());
+
+			await act(async () => {
+				resolveLoad(olderMeds);
+				await load;
+			});
+
+			expect(result.current.meds).toEqual([]);
+			await expect(load).resolves.toBe(false);
+		});
+	});
+
+	describe("load result", () => {
+		it.each([
+			["a successful response", () => ({ ok: true, json: () => Promise.resolve([]) }), true],
+			["an HTTP error", () => ({ ok: false, status: 500 }), false],
+		])("resolves with whether %s was applied", async (_name, response, expected) => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(response());
+			const { result } = renderHook(() => useMedications());
+			let applied: boolean | undefined;
+
+			await act(async () => {
+				applied = await result.current.loadMeds({ silent: true });
+			});
+
+			expect(applied).toBe(expected);
+		});
+
+		it("resolves false when the request fails", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useMedications());
+			let applied: boolean | undefined;
+
+			await act(async () => {
+				applied = await result.current.loadMeds({ silent: true });
+			});
+
+			expect(applied).toBe(false);
+		});
 	});
 
 	it("deletes medication", async () => {

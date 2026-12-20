@@ -26,7 +26,6 @@ import {
 import { getActiveShareToken, shareTokenRateLimitKey } from "../services/share-token-service.js";
 import type { AuthUser } from "../types/fastify.js";
 import {
-	collapseToEffectiveDoseRows,
 	getDoseDayPosition,
 	isFutureDoseDay,
 	type ParsedDoseId,
@@ -364,9 +363,11 @@ export async function doseRoutes(app: FastifyInstance) {
 		async (request, reply) => {
 			const userId = await getUserId(request, reply);
 
+			// Raw lists intentionally return every row of a dose: clients resolve the effective state, and
+			// collapsing here would drop the cross-time-zone ID and the outside-link protection info.
 			// Get all taken doses for this user (no time limit)
 			const allDoses = await db.select().from(doseTracking).where(eq(doseTracking.userId, userId));
-			const doses = collapseToEffectiveDoseRows(await filterScheduledDoseRows(db, userId, allDoses));
+			const doses = await filterScheduledDoseRows(db, userId, allDoses);
 
 			return {
 				doses: doses.map((d) => ({
@@ -731,12 +732,12 @@ export async function doseRoutes(app: FastifyInstance) {
 			}
 			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doses);
 			const today = await loadTodayDoseDayKeys(share.userId);
+			// Same record-level contract as GET /doses/taken: every row is returned, the client resolves the effective state.
 			const visibleDoses = scheduledDoses.filter((dose) =>
 				validateShareDoseIdWithMedicationMap(share, dose.doseId, medicationById, today)
 			);
 
-			// A note on either row of a dose counts for the dose, like the single-entry journal read.
-			const journalNoteDoseIds = new Set<string>();
+			const journalDoseTrackingIds = new Set<number>();
 			if ((share.allowJournalNotes ?? false) && visibleDoses.length > 0) {
 				const journalRows = await db
 					.select({ doseTrackingId: intakeJournal.doseTrackingId })
@@ -751,21 +752,19 @@ export async function doseRoutes(app: FastifyInstance) {
 						)
 					);
 
-				const doseIdByRowId = new Map(visibleDoses.map((dose) => [dose.id, dose.doseId]));
 				for (const row of journalRows) {
-					const doseId = doseIdByRowId.get(row.doseTrackingId);
-					if (doseId) journalNoteDoseIds.add(canonicalizeDoseId(doseId));
+					journalDoseTrackingIds.add(row.doseTrackingId);
 				}
 			}
 
 			return {
-				doses: collapseToEffectiveDoseRows(visibleDoses).map((d) => ({
+				doses: visibleDoses.map((d) => ({
 					doseId: d.doseId,
 					takenAt: d.takenAt?.getTime() ?? Date.now(),
 					markedBy: d.markedBy,
 					takenSource: d.takenSource ?? "manual",
 					dismissed: d.dismissed ?? false,
-					hasJournalNote: journalNoteDoseIds.has(canonicalizeDoseId(d.doseId)),
+					hasJournalNote: journalDoseTrackingIds.has(d.id),
 				})),
 			};
 		}

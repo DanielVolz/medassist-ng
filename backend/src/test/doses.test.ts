@@ -449,60 +449,6 @@ describe("Dose Tracking API", () => {
 			expect(response.statusCode).toBe(200);
 			expect(response.json()).toEqual({ doses: [expect.objectContaining({ doseId: ordinaryScheduledDose })] });
 		});
-		describe("legacy and canonical rows of one dose", () => {
-			const originalTimezone = process.env.TZ;
-			// A non-UTC server time zone gives the dose a distinct legacy form.
-			const canonicalDoseId = `1-0-${Date.UTC(2025, 2, 10)}`;
-			let legacyDoseId: string;
-
-			beforeEach(() => {
-				process.env.TZ = "Europe/Berlin";
-				legacyDoseId = `1-0-${new Date(2025, 2, 10).getTime()}`;
-			});
-
-			afterEach(() => {
-				if (originalTimezone === undefined) delete process.env.TZ;
-				else process.env.TZ = originalTimezone;
-			});
-
-			async function listTaken() {
-				const response = await app.inject({ method: "GET", url: "/doses/taken", headers: { cookie: cookieHeader } });
-				expect(response.statusCode, response.body).toBe(200);
-				return response.json().doses as { doseId: string; dismissed: boolean }[];
-			}
-
-			it("returns one row for a dose stored under both ID forms, taken before skipped", async () => {
-				await insertDose({ userId, doseId: canonicalDoseId, dismissed: true });
-				await insertDose({ userId, doseId: legacyDoseId });
-
-				expect(await listTaken()).toEqual([expect.objectContaining({ doseId: legacyDoseId, dismissed: false })]);
-			});
-
-			it("returns the canonical row when both rows are taken", async () => {
-				await insertDose({ userId, doseId: legacyDoseId });
-				await insertDose({ userId, doseId: canonicalDoseId });
-
-				expect(await listTaken()).toEqual([expect.objectContaining({ doseId: canonicalDoseId, dismissed: false })]);
-			});
-
-			it("returns the canonical row when both rows are skipped", async () => {
-				await insertDose({ userId, doseId: legacyDoseId, dismissed: true });
-				await insertDose({ userId, doseId: canonicalDoseId, dismissed: true });
-
-				expect(await listTaken()).toEqual([expect.objectContaining({ doseId: canonicalDoseId, dismissed: true })]);
-			});
-
-			it("keeps a dose of another day and does not merge rows of another user", async () => {
-				const otherUserId = await createUser("dose-collapse-other");
-				await insertDose({ userId, doseId: canonicalDoseId });
-				await insertDose({ userId, doseId: `1-0-${Date.UTC(2025, 2, 11)}` });
-				await insertDose({ userId: otherUserId, doseId: legacyDoseId });
-
-				const doses = await listTaken();
-
-				expect(doses.map((dose) => dose.doseId).sort()).toEqual([canonicalDoseId, `1-0-${Date.UTC(2025, 2, 11)}`]);
-			});
-		});
 	});
 
 	describe("DELETE /doses/taken/:doseId", () => {
@@ -942,10 +888,10 @@ describe("Dose Tracking API", () => {
 				else process.env.TZ = originalTimezone;
 			});
 
-			async function insertRowWithNote(doseId: string, note: string | null, ownerId = userId, dismissed = false) {
+			async function insertRowWithNote(doseId: string, note: string | null, ownerId = userId) {
 				const inserted = await testClient.execute({
-					sql: "INSERT INTO dose_tracking (user_id, dose_id, marked_by, dismissed, taken_at, taken_source) VALUES (?, ?, 'Max', ?, ?, 'manual') RETURNING id",
-					args: [ownerId, doseId, dismissed ? 1 : 0, Math.floor(Date.now() / 1000)],
+					sql: "INSERT INTO dose_tracking (user_id, dose_id, marked_by, dismissed, taken_at, taken_source) VALUES (?, ?, 'Max', 0, ?, 'manual') RETURNING id",
+					args: [ownerId, doseId, Math.floor(Date.now() / 1000)],
 				});
 				const rowId = Number(inserted.rows[0].id);
 				if (note === null) return rowId;
@@ -987,40 +933,6 @@ describe("Dose Tracking API", () => {
 				expect(
 					rows.rows.map((row: { dose_tracking_id: number; note: string }) => [Number(row.dose_tracking_id), row.note])
 				).toEqual([[canonicalRowId, "updated note"]]);
-			});
-
-			it("lists one dose with a note flag when a note sits on the legacy sibling of a taken canonical row", async () => {
-				await insertRowWithNote(canonicalDoseId, null);
-				await insertRowWithNote(legacyDoseId, "legacy note", userId, true);
-
-				const response = await app.inject({ method: "GET", url: `/share/${token}/doses` });
-
-				expect(response.statusCode, response.body).toBe(200);
-				expect(response.json().doses).toEqual([
-					expect.objectContaining({ doseId: canonicalDoseId, dismissed: false, hasJournalNote: true }),
-				]);
-			});
-
-			it("lists one dose without a note flag when no row has a note", async () => {
-				await insertRowWithNote(canonicalDoseId, null);
-				await insertRowWithNote(legacyDoseId, null);
-
-				const response = await app.inject({ method: "GET", url: `/share/${token}/doses` });
-
-				expect(response.statusCode, response.body).toBe(200);
-				expect(response.json().doses).toEqual([
-					expect.objectContaining({ doseId: canonicalDoseId, hasJournalNote: false }),
-				]);
-			});
-
-			it("lists the taken legacy row of a dose whose canonical sibling is skipped", async () => {
-				await insertRowWithNote(canonicalDoseId, null, userId, true);
-				await insertRowWithNote(legacyDoseId, null);
-
-				const response = await app.inject({ method: "GET", url: `/share/${token}/doses` });
-
-				expect(response.statusCode, response.body).toBe(200);
-				expect(response.json().doses).toEqual([expect.objectContaining({ doseId: legacyDoseId, dismissed: false })]);
 			});
 
 			it("does not expose the note of another user's rows with the same dose ID", async () => {

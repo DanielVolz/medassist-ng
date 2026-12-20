@@ -87,15 +87,6 @@ export function useRefill(): UseRefillReturn {
 	const historyRequestRef = useRef(0);
 	// Same purpose for the stock correction dialog and its submit.
 	const editStockGenerationRef = useRef(0);
-	// Set when the correction dialog opens on a stock below one whole unit (for example 0.7 tablets), which
-	// the floored prefill shows as 0. Saving those untouched values would take the zero-reset path and wipe
-	// the remaining medication, and the integer-only stock-adjustment endpoint cannot keep a fraction, so
-	// an unchanged save sends nothing. Holds the prefilled values to detect that; null otherwise.
-	const editStockUnflooredPrefillRef = useRef<{
-		fullBlisters: number;
-		partialPills: number;
-		loosePills: number;
-	} | null>(null);
 
 	// Edit stock (correction) state
 	const [showEditStockModal, setShowEditStockModal] = useState(false);
@@ -249,16 +240,6 @@ export function useRefill(): UseRefillReturn {
 	const submitStockCorrection = useCallback(
 		async (medId: number, selectedMed: Medication, loadMeds: () => void) => {
 			if (!selectedMed) return;
-			const unflooredPrefill = editStockUnflooredPrefillRef.current;
-			if (
-				unflooredPrefill !== null &&
-				unflooredPrefill.fullBlisters === editStockFullBlisters &&
-				unflooredPrefill.partialPills === editStockPartialBlisterPills &&
-				unflooredPrefill.loosePills === editStockLoosePills
-			) {
-				closeEditStockModal();
-				return;
-			}
 			editStockGenerationRef.current += 1;
 			const generation = editStockGenerationRef.current;
 			const isObsolete = () => editStockGenerationRef.current !== generation;
@@ -430,13 +411,11 @@ export function useRefill(): UseRefillReturn {
 		}
 		const partialPills = isAmountPackage ? Math.max(0, currentStock) : sealedPills % selectedMed.pillsPerBlister;
 
-		// Pre-fill with current values
-		const loosePills = isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose;
-		const hasUnflooredRemainder = currentStock === 0 && (medCoverage?.medsLeft ?? dbTotal) > 0;
-		editStockUnflooredPrefillRef.current = hasUnflooredRemainder ? { fullBlisters, partialPills, loosePills } : null;
+		// Pre-fill with current values. Stock is counted in whole units (the backend floors everywhere), so a
+		// remainder below one unit is treated as empty and the prefill shows the floored 0.
 		setEditStockFullBlisters(fullBlisters);
 		setEditStockPartialBlisterPills(partialPills);
-		setEditStockLoosePills(loosePills);
+		setEditStockLoosePills(isAmountPackage || isDiscreteCountPackage ? 0 : knownLoose);
 		setShowEditStockModal(true);
 	}, []);
 

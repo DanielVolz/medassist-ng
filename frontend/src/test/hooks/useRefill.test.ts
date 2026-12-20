@@ -1098,70 +1098,30 @@ describe("useRefill", () => {
 	});
 
 	describe("stock below one whole unit", () => {
-		const remainderMeds: Array<{ label: string; med: Medication }> = [
-			{
-				label: "blister",
-				med: createRefillMedication({ id: 14, name: "Remainder Blister", packCount: 1, looseTablets: 0 }),
-			},
-			{
-				label: "bottle",
-				med: createRefillMedication({
-					id: 15,
-					name: "Remainder Bottle",
-					packageType: "bottle",
-					blistersPerPack: 1,
-					pillsPerBlister: 1,
-					totalPills: 120,
-					looseTablets: 120,
-				}),
-			},
-		];
+		const remainderMed = createRefillMedication({ id: 14, name: "Remainder Blister", packCount: 1, looseTablets: 0 });
 
-		const cases = remainderMeds.flatMap(({ label, med }) => [0.7, 0.4].map((medsLeft) => ({ label, med, medsLeft })));
-
-		it.each(cases)(
-			"leaves a $medsLeft $label remainder untouched when the prefill is saved unchanged",
-			async ({ med, medsLeft }) => {
-				const loadMeds = vi.fn();
-				const { result } = renderHook(() => useRefill());
-				const coverage = { name: med.name, medsLeft, stockFloor: 0, daysLeft: 1 } as Coverage;
-
-				act(() => {
-					result.current.openEditStockModal(med, { all: [coverage] });
-				});
-				expect(result.current.editStockFullBlisters).toBe(0);
-				expect(result.current.editStockPartialBlisterPills).toBe(0);
-				expect(result.current.editStockLoosePills).toBe(0);
-
-				await act(async () => {
-					await result.current.submitStockCorrection(med.id, med, loadMeds);
-				});
-
-				expect(authFetchMock).not.toHaveBeenCalled();
-				expect(loadMeds).not.toHaveBeenCalled();
-				expect(window.history.back).toHaveBeenCalled();
-			}
-		);
-
-		it("still corrects a remainder after the user edits the prefill", async () => {
-			const med = remainderMeds[0].med;
+		it("treats a 0.7 remainder as empty: floored prefill, normal zero-reset request on save", async () => {
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
 			const { result } = renderHook(() => useRefill());
-			const coverage = { name: med.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
+			const coverage = { name: remainderMed.name, medsLeft: 0.7, stockFloor: 0, daysLeft: 1 } as Coverage;
 
 			act(() => {
-				result.current.openEditStockModal(med, { all: [coverage] });
-				result.current.setEditStockPartialBlisterPills(3);
+				result.current.openEditStockModal(remainderMed, { all: [coverage] });
 			});
+			expect(result.current.editStockFullBlisters).toBe(0);
+			expect(result.current.editStockPartialBlisterPills).toBe(0);
+			expect(result.current.editStockLoosePills).toBe(0);
+
 			await act(async () => {
-				await result.current.submitStockCorrection(med.id, med, vi.fn());
+				await result.current.submitStockCorrection(remainderMed.id, remainderMed, vi.fn());
 			});
 
 			const [, requestInit] = authFetchMock.mock.calls[0] ?? [];
-			expect(parseRequestBody(requestInit)).toMatchObject({ looseTablets: 0, stockAdjustment: 3 - 20 });
+			expect(parseRequestBody(requestInit)).toEqual({ stockAdjustment: 0, packCount: 0, looseTablets: 0 });
 		});
 
 		it("resets the stock only when zero is entered explicitly over a non-zero prefill", async () => {
-			const med = remainderMeds[0].med;
+			const med = remainderMed;
 			const coverage = { name: med.name, medsLeft: 1.7, stockFloor: 1, daysLeft: 1 } as Coverage;
 
 			const body = await submitZeroedStockCorrection({ id: med.id, med, coverage });
@@ -1170,7 +1130,7 @@ describe("useRefill", () => {
 		});
 
 		it("still resets an exactly empty stock when saved unchanged", async () => {
-			const med = remainderMeds[0].med;
+			const med = remainderMed;
 			const coverage = { name: med.name, medsLeft: 0, stockFloor: 0, daysLeft: 0 } as Coverage;
 
 			const body = await submitZeroedStockCorrection({ id: med.id, med, coverage });

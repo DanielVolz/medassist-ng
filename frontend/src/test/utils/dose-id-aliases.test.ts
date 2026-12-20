@@ -86,6 +86,47 @@ describe("dose ID aliases", () => {
 			expect(resolved).toEqual([{ doseId: canonicalId, row: taken, skipped: false, rows: [skipped, taken] }]);
 		});
 
+		it.each([
+			["a legacy automatic row before a canonical manual row", true],
+			["a canonical manual row before a legacy automatic row", false],
+		])("prefers the canonical row among taken rows regardless of order: %s", (_title, legacyFirst) => {
+			process.env.TZ = "Europe/Berlin";
+			const legacyAutomatic = { doseId: legacyId(), dismissed: false, takenSource: "automatic", takenAt: 1 };
+			const canonicalManual = { doseId: canonicalId, dismissed: false, takenSource: "manual", takenAt: 2 };
+
+			const [resolved] = resolveEffectiveDoseRows(
+				legacyFirst ? [legacyAutomatic, canonicalManual] : [canonicalManual, legacyAutomatic]
+			);
+
+			expect(resolved.row).toBe(canonicalManual);
+			expect(resolved.skipped).toBe(false);
+		});
+
+		it.each([
+			["a legacy row before a canonical row", true],
+			["a canonical row before a legacy row", false],
+		])("prefers the canonical row among skipped rows regardless of order: %s", (_title, legacyFirst) => {
+			process.env.TZ = "Europe/Berlin";
+			const legacySkipped = { doseId: legacyId(), dismissed: true, takenAt: 1 };
+			const canonicalSkipped = { doseId: canonicalId, dismissed: true, takenAt: 2 };
+
+			const [resolved] = resolveEffectiveDoseRows(
+				legacyFirst ? [legacySkipped, canonicalSkipped] : [canonicalSkipped, legacySkipped]
+			);
+
+			expect(resolved.row).toBe(canonicalSkipped);
+			expect(resolved.skipped).toBe(true);
+		});
+
+		it("lets a taken legacy row beat a skipped canonical row", () => {
+			process.env.TZ = "Europe/Berlin";
+			const takenLegacy = { doseId: legacyId(), dismissed: false };
+			const skippedCanonical = { doseId: canonicalId, dismissed: true };
+
+			expect(resolveEffectiveDoseRows([skippedCanonical, takenLegacy])[0].row).toBe(takenLegacy);
+			expect(resolveEffectiveDoseRows([takenLegacy, skippedCanonical])[0].row).toBe(takenLegacy);
+		});
+
 		it("reports a dose as skipped only when every row of it is skipped", () => {
 			process.env.TZ = "Europe/Berlin";
 

@@ -546,6 +546,35 @@ describe("useDoses", () => {
 		}
 	});
 
+	it.each([
+		["a legacy automatic row before a canonical manual row", true],
+		["a canonical manual row before a legacy automatic row", false],
+	])("takes source and time of the canonical row when both forms are taken: %s", async (_title, legacyFirst) => {
+		const originalTimezone = process.env.TZ;
+		process.env.TZ = "Europe/Berlin";
+		try {
+			const legacyDoseId = `7-0-${new Date(2026, 11, 19).getTime()}`;
+			const canonicalDoseId = `7-0-${Date.UTC(2026, 11, 19)}`;
+			const legacyRow = { doseId: legacyDoseId, takenAt: 1_000, dismissed: false, takenSource: "automatic" };
+			const canonicalRow = { doseId: canonicalDoseId, takenAt: 2_000, dismissed: false, takenSource: "manual" };
+			(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+				ok: true,
+				json: () => Promise.resolve({ doses: legacyFirst ? [legacyRow, canonicalRow] : [canonicalRow, legacyRow] }),
+			});
+
+			const { result } = renderHook(() => useDoses());
+
+			await waitFor(() => {
+				expect(result.current.takenDoses.has(canonicalDoseId)).toBe(true);
+			});
+			expect(result.current.takenDoseSources.get(canonicalDoseId)).toBe("manual");
+			expect(result.current.takenDoseTimestamps.get(canonicalDoseId)).toBe(2_000);
+		} finally {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		}
+	});
+
 	it("clears dose state when API returns 401", async () => {
 		const mockDoses = {
 			doses: [{ doseId: "dose-1", takenAt: Date.now(), dismissed: false }],

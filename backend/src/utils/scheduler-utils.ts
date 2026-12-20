@@ -389,9 +389,11 @@ export function normalizeIntakeUsageForStock(
 // Timezone utilities
 // =============================================================================
 
-/** Get current timezone from TZ env variable or default to UTC */
+/** Server time zone: the TZ env variable, else the operating system's zone, else UTC */
 export function getTimezone(): string {
-	return process.env.TZ || "UTC";
+	if (process.env.TZ) return process.env.TZ;
+	const systemTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	return systemTimezone && isValidTimezone(systemTimezone) ? systemTimezone : "UTC";
 }
 
 function isValidTimezone(value: string): boolean {
@@ -403,12 +405,26 @@ function isValidTimezone(value: string): boolean {
 	}
 }
 
-export function getEffectiveTimezone(override?: string | null): string {
+const CLIENT_TIMEZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/;
+
+/**
+ * Reads an untrusted client-supplied IANA time zone (the `X-Client-Timezone` header). Anything that is not a
+ * single, short, valid zone name is ignored so it can neither be reflected nor influence anything else.
+ */
+export function parseClientTimezone(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const normalized = value.trim();
+	if (!CLIENT_TIMEZONE_PATTERN.test(normalized) || !isValidTimezone(normalized)) return null;
+	return normalized;
+}
+
+/** Explicit user setting first, then the optional validated client zone, then the server zone. */
+export function getEffectiveTimezone(override?: string | null, clientTimezone?: string | null): string {
 	const normalized = override?.trim() ?? "";
 	if (normalized && isValidTimezone(normalized)) {
 		return normalized;
 	}
-	return getTimezone();
+	return clientTimezone ?? getTimezone();
 }
 
 /** Format a date in the configured timezone */

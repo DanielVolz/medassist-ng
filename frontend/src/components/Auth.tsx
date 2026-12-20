@@ -7,6 +7,7 @@ import { useModalHistory } from "../hooks/useModalHistory";
 import { AppModalFooter } from "../ui/modal/AppModal";
 import { AppButton } from "../ui/primitives/AppButton";
 import { AppTooltip, AppTooltipIcon } from "../ui/primitives/AppTooltip";
+import { withClientTimezone } from "../utils/client-timezone";
 import { createCorrelationId, withCorrelation } from "../utils/correlation";
 import { MAX_IMAGE_UPLOAD_BYTES, resolveImageUploadError } from "../utils/image-upload";
 import { log } from "../utils/logger";
@@ -510,7 +511,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 			const method = getRequestMethod(input, init);
 			const path = getRequestLogPath(input);
-			const correlated = withAuthFetchCorrelation(init);
+			const correlated = withAuthFetchCorrelation(withClientTimezone(init));
 			const options = correlated.init;
 			const { correlationId } = correlated;
 

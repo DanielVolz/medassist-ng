@@ -768,8 +768,9 @@ describe("MedDetailModal actions", () => {
 		fireEvent.click(submit);
 		expect(onSubmitStockCorrection).not.toHaveBeenCalled();
 		// The notice behind the dialog is out of reach, so the dialog carries its own retry.
-		const retries = screen.getAllByRole("button", { name: "common.retry" });
-		fireEvent.click(retries[retries.length - 1]);
+		const dialog = submit.closest<HTMLElement>('[role="dialog"]');
+		expect(dialog).not.toBeNull();
+		fireEvent.click(within(dialog as HTMLElement).getByRole("button", { name: "common.retry" }));
 		expect(onRetryRefresh).toHaveBeenCalledTimes(1);
 	});
 

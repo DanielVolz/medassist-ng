@@ -11,6 +11,8 @@ import {
 const originalTimezone = process.env.TZ;
 const DAY_MS = 86_400_000;
 const HALF_HOUR_MS = 30 * 60_000;
+// The sweeps make tens of thousands of calls that each format time zones, so a loaded runner needs more than the default.
+const SWEEP_TIMEOUT_MS = 60_000;
 
 /**
  * Intake starts are zone-less wall-clock strings, so an occurrence belongs to the calendar date it shows on the
@@ -74,53 +76,61 @@ describe("today's intakes follow the user's calendar day regardless of the serve
 		else process.env.TZ = originalTimezone;
 	});
 
-	it("returns exactly the occurrences whose calendar date is the user's today", () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
-		const intakeSets = buildIntakeSets();
-		const failures: string[] = [];
-		let daysWithOccurrence = 0;
-		let daysWithoutOccurrence = 0;
+	it(
+		"returns exactly the occurrences whose calendar date is the user's today",
+		() => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const intakeSets = buildIntakeSets();
+			const failures: string[] = [];
+			let daysWithOccurrence = 0;
+			let daysWithoutOccurrence = 0;
 
-		forEachInstant((now, serverZone, userZone, todayKey) => {
-			for (const intakes of intakeSets) {
-				const result = getTodaysIntakes("Med", intakes, [], null, "en-US", userZone, 1);
-				const expectedCount = expectedOccurrenceCount(intakes[0], todayKey);
-				if (expectedCount > 0) daysWithOccurrence += 1;
-				else daysWithoutOccurrence += 1;
-				const onOtherDay = result.some((entry) => getDoseDayKeyMs(entry.intakeTime) !== todayKey);
-				if (result.length !== expectedCount || onOtherDay) {
-					failures.push(
-						`server=${serverZone} user=${userZone} now=${now.toISOString()} start=${intakes[0].start} expected=${expectedCount} got=${result.map((entry) => entry.intakeTime.toISOString()).join(",")}`
-					);
+			forEachInstant((now, serverZone, userZone, todayKey) => {
+				for (const intakes of intakeSets) {
+					const result = getTodaysIntakes("Med", intakes, [], null, "en-US", userZone, 1);
+					const expectedCount = expectedOccurrenceCount(intakes[0], todayKey);
+					if (expectedCount > 0) daysWithOccurrence += 1;
+					else daysWithoutOccurrence += 1;
+					const onOtherDay = result.some((entry) => getDoseDayKeyMs(entry.intakeTime) !== todayKey);
+					if (result.length !== expectedCount || onOtherDay) {
+						failures.push(
+							`server=${serverZone} user=${userZone} now=${now.toISOString()} start=${intakes[0].start} expected=${expectedCount} got=${result.map((entry) => entry.intakeTime.toISOString()).join(",")}`
+						);
+					}
 				}
-			}
-		});
+			});
 
-		expect(failures.slice(0, 10)).toEqual([]);
-		expect(daysWithOccurrence).toBeGreaterThan(0);
-		expect(daysWithoutOccurrence).toBeGreaterThan(0);
-	});
+			expect(failures.slice(0, 10)).toEqual([]);
+			expect(daysWithOccurrence).toBeGreaterThan(0);
+			expect(daysWithoutOccurrence).toBeGreaterThan(0);
+		},
+		SWEEP_TIMEOUT_MS
+	);
 
-	it("keeps reminder state from the user's today onwards and drops earlier days", () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
-		const failures: string[] = [];
+	it(
+		"keeps reminder state from the user's today onwards and drops earlier days",
+		() => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const failures: string[] = [];
 
-		forEachInstant((now, serverZone, userZone, todayKey) => {
-			const reminders: Record<string, IntakeReminderEntry> = {};
-			const expectedKeys: string[] = [];
-			for (const dayOffset of [-2, -1, 0, 1]) {
-				const date = new Date(todayKey + dayOffset * DAY_MS);
-				const occurrenceMs = new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 30).getTime();
-				const key = `user_1:dose:1-0-${date.getTime()}:${occurrenceMs}`;
-				reminders[key] = { firstSentAt: 0, lastSentAt: 0, sendCount: 0 };
-				if (dayOffset >= 0) expectedKeys.push(key);
-			}
-			const kept = Object.keys(cleanOldIntakeReminders(reminders, userZone));
-			if (kept.join("|") !== expectedKeys.join("|")) {
-				failures.push(`server=${serverZone} user=${userZone} now=${now.toISOString()} kept=${kept.length}`);
-			}
-		});
+			forEachInstant((now, serverZone, userZone, todayKey) => {
+				const reminders: Record<string, IntakeReminderEntry> = {};
+				const expectedKeys: string[] = [];
+				for (const dayOffset of [-2, -1, 0, 1]) {
+					const date = new Date(todayKey + dayOffset * DAY_MS);
+					const occurrenceMs = new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 30).getTime();
+					const key = `user_1:dose:1-0-${date.getTime()}:${occurrenceMs}`;
+					reminders[key] = { firstSentAt: 0, lastSentAt: 0, sendCount: 0 };
+					if (dayOffset >= 0) expectedKeys.push(key);
+				}
+				const kept = Object.keys(cleanOldIntakeReminders(reminders, userZone));
+				if (kept.join("|") !== expectedKeys.join("|")) {
+					failures.push(`server=${serverZone} user=${userZone} now=${now.toISOString()} kept=${kept.length}`);
+				}
+			});
 
-		expect(failures.slice(0, 10)).toEqual([]);
-	});
+			expect(failures.slice(0, 10)).toEqual([]);
+		},
+		SWEEP_TIMEOUT_MS
+	);
 });

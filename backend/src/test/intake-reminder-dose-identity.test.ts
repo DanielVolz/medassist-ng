@@ -78,13 +78,14 @@ async function insertMedication(
 	startTimes: string[],
 	medicationId = MEDICATION_ID,
 	packCount = 10,
-	startDate = "2026-12-01"
+	startDate = "2026-12-01",
+	takenBy: string | null = null
 ) {
 	const intakes = startTimes.map((time) => ({
 		usage: 1,
 		every: 1,
 		start: `${startDate}T${time}:00.000`,
-		takenBy: null,
+		takenBy,
 		intakeRemindersEnabled: true,
 	}));
 	await testClient.execute({
@@ -624,6 +625,61 @@ describe("intake reminders identify a handled dose by its dose ID", () => {
 			expect(await readDoseRows()).toEqual([
 				{ doseId: `${MEDICATION_ID}-0-${Date.UTC(2026, 10, 1)}`, dismissed: false, takenSource: "automatic" },
 			]);
+		});
+	});
+
+	describe("intakes assigned to a person", () => {
+		// The suffix is part of the dose ID; a hyphen in the name must not break the lookup forms.
+		const person = "Mary-Jane";
+		const forms = [
+			{ form: "canonical", doseId: () => `${canonicalDoseId(20)}-${person}` },
+			{ form: "legacy", doseId: () => `${legacyDoseId(20)}-${person}` },
+		];
+		const otherPersonDoseId = `${canonicalDoseId(20)}-Bob`;
+
+		beforeEach(() => {
+			setClock("Europe/Berlin", "2026-12-20T12:00:00.000Z");
+			expect(legacyDoseId(20)).not.toBe(canonicalDoseId(20));
+		});
+
+		it.each(forms)("does not auto-mark a dose handled under its $form ID", async ({ doseId }) => {
+			await insertMedication(["00:30"], MEDICATION_ID, 10, "2026-12-01", person);
+			await insertDose(doseId(), "taken", "2026-12-19T23:30:00.000Z");
+
+			await runCheck({ timezone: "Europe/Berlin" });
+
+			expect(await readDoseRows()).toEqual([{ doseId: doseId(), dismissed: false, takenSource: "manual" }]);
+		});
+
+		it("auto-marks the dose when only another person's dose is recorded", async () => {
+			await insertMedication(["00:30"], MEDICATION_ID, 10, "2026-12-01", person);
+			await insertDose(otherPersonDoseId, "taken", "2026-12-19T23:30:00.000Z");
+
+			await runCheck({ timezone: "Europe/Berlin" });
+
+			expect(await readDoseRows()).toEqual([
+				{ doseId: otherPersonDoseId, dismissed: false, takenSource: "manual" },
+				{ doseId: `${canonicalDoseId(20)}-${person}`, dismissed: false, takenSource: "automatic" },
+			]);
+		});
+
+		it.each(forms)("suppresses the reminder for a dose skipped under its $form ID", async ({ doseId }) => {
+			// 12:00Z is 13:00 in Berlin, so the dose at 13:10 server time is due in ten minutes.
+			await insertMedication(["13:10"], MEDICATION_ID, 10, "2026-12-01", person);
+			await insertDose(doseId(), "skipped");
+
+			await runCheck({ ...pushSettings, timezone: "Europe/Berlin" });
+
+			expect(sendPushNotificationMock).not.toHaveBeenCalled();
+		});
+
+		it("keeps the reminder when only another person's dose is skipped", async () => {
+			await insertMedication(["13:10"], MEDICATION_ID, 10, "2026-12-01", person);
+			await insertDose(otherPersonDoseId, "skipped");
+
+			await runCheck({ ...pushSettings, timezone: "Europe/Berlin" });
+
+			expect(sendPushNotificationMock).toHaveBeenCalledTimes(1);
 		});
 	});
 });

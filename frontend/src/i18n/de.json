@@ -1057,6 +1057,11 @@
       "title": "Bestand möglicherweise veraltet",
       "message": "Die aktuellen Medikamentendaten konnten nicht geladen werden, daher ist der angezeigte Bestand eventuell veraltet. Nachfüllen, Bestandskorrektur sowie das Bearbeiten und Speichern bestehender Medikamente sind pausiert, bis die Daten aktualisiert wurden."
     },
+    "historyLoadFailed": {
+      "title": "Nachfüll-Verlauf konnte nicht geladen werden",
+      "message": "Der Nachfüll-Verlauf konnte nicht geladen werden, daher ist unklar, ob darin eine Nachfüllung fehlt. Versuche es erneut, bevor du noch einmal nachfüllst, damit keine Nachfüllung doppelt erfasst wird."
+    },
+    "historyLoading": "Nachfüll-Verlauf wird geladen…",
     "packs": "Packungen hinzufügen",
     "pillsToAdd": "Tabletten hinzufügen",
     "puffsToAdd": "Hübe hinzufügen",

@@ -96,11 +96,17 @@ vi.mock("../components/Lightbox", () => ({
 }));
 
 const medDetailModalProps = vi.hoisted(() => ({
-	current: null as null | { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> },
+	current: null as null | {
+		onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void>;
+		onRetryRefillHistory: () => Promise<void>;
+	},
 }));
 
 vi.mock("../components/MedDetailModal", () => ({
-	MedDetailModal: (props: { onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void> }) => {
+	MedDetailModal: (props: {
+		onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void>;
+		onRetryRefillHistory: () => Promise<void>;
+	}) => {
 		medDetailModalProps.current = props;
 		return null;
 	},
@@ -199,6 +205,8 @@ describe("App", () => {
 			refillSaving: false,
 			refillError: null,
 			refillHistory: [],
+			refillHistoryLoading: false,
+			refillHistoryFailed: false,
 			refillHistoryExpanded: false,
 			setRefillHistoryExpanded: vi.fn(),
 			showEditStockModal: false,
@@ -435,6 +443,27 @@ describe("App", () => {
 		expect(captureReload).toHaveBeenCalledTimes(1);
 		expect(submitRefill).toHaveBeenCalledWith(1, boundReload, true);
 		expect(loadMeds).not.toHaveBeenCalled();
+	});
+
+	it("retries the refill history of the medication the detail shows", async () => {
+		const loadRefillHistory = vi.fn(async () => {});
+		medDetailModalProps.current = null;
+		appContextMock = {
+			...appContextMock,
+			loadRefillHistory,
+			selectedMed: { id: 7, name: "Med", blisters: [], takenBy: [] },
+		};
+		render(
+			<MemoryRouter initialEntries={["/dashboard"]}>
+				<App />
+			</MemoryRouter>
+		);
+
+		const modalProps = () => medDetailModalProps.current;
+		await waitFor(() => expect(modalProps()).not.toBeNull());
+		await modalProps()?.onRetryRefillHistory();
+
+		expect(loadRefillHistory).toHaveBeenCalledWith(7);
 	});
 
 	it("shows no outdated-data notice while the data is current or the detail dialog shows its own", async () => {

@@ -1057,6 +1057,11 @@
       "title": "Es posible que el stock esté desactualizado",
       "message": "No se pudieron cargar los datos más recientes de los medicamentos, por lo que el stock mostrado puede estar desactualizado. La reposición, la corrección de stock, la edición de medicamentos existentes y su guardado quedan en pausa hasta que se actualicen los datos."
     },
+    "historyLoadFailed": {
+      "title": "No se pudo cargar el historial de reposiciones",
+      "message": "No se pudo cargar el historial de reposiciones, por lo que no está claro si falta alguna reposición en él. Vuelve a intentarlo antes de reponer de nuevo para evitar registrar una reposición dos veces."
+    },
+    "historyLoading": "Cargando el historial de reposiciones…",
     "packs": "Cajas a añadir",
     "pillsToAdd": "Pastillas a añadir",
     "puffsToAdd": "Inhalaciones a añadir",

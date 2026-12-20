@@ -1057,6 +1057,11 @@
       "title": "Stock may be out of date",
       "message": "The latest medication data could not be loaded, so the stock shown may be outdated. Refill, stock correction, editing existing medications and saving them are paused until it has been refreshed."
     },
+    "historyLoadFailed": {
+      "title": "Refill history could not be loaded",
+      "message": "The refill history could not be loaded, so it is unclear whether a refill is missing from it. Retry before refilling again to avoid recording a refill twice."
+    },
+    "historyLoading": "Loading refill history…",
     "packs": "Packs to add",
     "pillsToAdd": "Pills to add",
     "puffsToAdd": "Puffs to add",

@@ -523,7 +523,7 @@ describe("useRefill", () => {
 				expect(result.current.showRefillModal).toBe(true);
 				expect(loadMeds).toHaveBeenCalledTimes(1);
 				expect(loadMeds).toHaveBeenCalledWith({ silent: true });
-				// One refill POST only: the refill is never retried and the history is not reloaded.
+				// One refill POST only: the refill is never retried, and no history was shown that could be reloaded.
 				expect(authFetchMock).toHaveBeenCalledTimes(1);
 				expect(authFetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
 			}
@@ -737,7 +737,7 @@ describe("useRefill", () => {
 				});
 
 				// The dismissed dialog gets no inline error state; a failure is reported once through the global
-				// feedback instead. The medications are still refreshed where useful and the history is never reloaded.
+				// feedback instead. The medications are still refreshed where useful; no history was shown, so none is reloaded.
 				expect(result.current.refillSaving).toBe(false);
 				expect(result.current.refillError).toBeNull();
 				if (feedbackMessage === null) {
@@ -1031,7 +1031,7 @@ describe("useRefill", () => {
 
 					expect(settled).toBe(true);
 					expect(result.current.refillSaving).toBe(false);
-					// The history is never reloaded after an unknown outcome.
+					// No history was shown, so none is reloaded; the refill itself is never retried.
 					expect(authFetchMock).toHaveBeenCalledTimes(1);
 					act(() => result.current.openEditStockModal(bottleMed, coverage));
 					expect(result.current.showEditStockModal).toBe(true);

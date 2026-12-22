@@ -367,16 +367,31 @@ export const intakeJournal = sqliteTable("intake_journal", {
 // =============================================================================
 // Refill History - Tracks when medication stock was refilled
 // =============================================================================
-export const refillHistory = sqliteTable("refill_history", {
-	id: integer("id").primaryKey({ autoIncrement: true }),
-	medicationId: integer("medication_id")
-		.notNull()
-		.references(() => medications.id, { onDelete: "cascade" }),
-	userId: integer("user_id")
-		.notNull()
-		.references(() => users.id, { onDelete: "cascade" }),
-	packsAdded: integer("packs_added").notNull().default(0),
-	loosePillsAdded: integer("loose_pills_added").notNull().default(0),
-	usedPrescription: integer("used_prescription", { mode: "boolean" }).notNull().default(false),
-	refillDate: integer("refill_date", { mode: "timestamp" }).notNull().default(sql`(strftime('%s','now'))`),
-});
+export const refillHistory = sqliteTable(
+	"refill_history",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		medicationId: integer("medication_id")
+			.notNull()
+			.references(() => medications.id, { onDelete: "cascade" }),
+		userId: integer("user_id")
+			.notNull()
+			.references(() => users.id, { onDelete: "cascade" }),
+		packsAdded: integer("packs_added").notNull().default(0),
+		loosePillsAdded: integer("loose_pills_added").notNull().default(0),
+		usedPrescription: integer("used_prescription", { mode: "boolean" }).notNull().default(false),
+		refillDate: integer("refill_date", { mode: "timestamp" }).notNull().default(sql`(strftime('%s','now'))`),
+		// Optional replay protection. All three stay NULL for refills recorded without an Idempotency-Key and for
+		// rows that predate the column, so those rows are never matched by a retry. Only the key's hash is stored.
+		idempotencyKeyHash: text("idempotency_key_hash", { length: 64 }),
+		requestFingerprint: text("request_fingerprint", { length: 64 }),
+		// JSON of the response the first request returned, so a retry gets the same stock figures instead of
+		// numbers recomputed from a medication that may have changed since.
+		idempotencyResponse: text("idempotency_response"),
+	},
+	(table) => [
+		uniqueIndex("refill_history_owner_medication_key_unique")
+			.on(table.userId, table.medicationId, table.idempotencyKeyHash)
+			.where(sql`${table.idempotencyKeyHash} IS NOT NULL`),
+	]
+);

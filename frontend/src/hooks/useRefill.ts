@@ -27,6 +27,13 @@ const isUnknownOutcomeStatus = (status: number) => status >= 500 && status <= 59
 
 type RefillErrorKey = "refill.errors.unknown" | "refill.errors.conflict" | "refill.errors.failed";
 
+// crypto.randomUUID() exists only in secure contexts, so it is missing on a plain-HTTP LAN origin such as the
+// documented UI sandbox. getRandomValues() is available there; the 32 hex characters satisfy the key format.
+function createIdempotencyKey(): string {
+	if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -102,6 +109,11 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	// newer submission now holds.
 	const lockTokenRef = useRef(0);
 	const mutationLockRef = useRef<number | null>(null);
+	// One Idempotency-Key identifies one user-initiated refill attempt. A repeated submit of the same dialog with
+	// the same values (a double click or a retry after an unknown outcome) reuses it, so the server returns the
+	// first result instead of adding the stock twice. Changing the amount, opening the dialog again, a successful
+	// refill and an identity switch all start a new attempt.
+	const refillAttemptRef = useRef<{ signature: string; idempotencyKey: string } | null>(null);
 	// Mirrors of the dialog visibility for responses that arrive after the dialog was dismissed.
 	const showRefillModalRef = useRef(false);
 	const showEditStockModalRef = useRef(false);
@@ -117,6 +129,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	// Editing the form invalidates a previously reported failure, except an unknown outcome: the refill may have
 	// been stored, which no edit changes, and the recovery after a failed reload still has to pass the warning on.
 	const clearEditableRefillError = useCallback(() => {
+		refillAttemptRef.current = null;
 		setRefillErrorKey((current) => (current === "refill.errors.unknown" ? current : null));
 	}, []);
 	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback(
@@ -147,6 +160,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	);
 
 	const resetRefillForm = useCallback(() => {
+		refillAttemptRef.current = null;
 		setRefillPacksValue(1);
 		setRefillLooseValue(0);
 		setUsePrescriptionRefillValue(false);
@@ -237,11 +251,26 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 			setRefillSaving(true);
 			setRefillErrorKey(null);
 			try {
+				// Inside the try so that a failing key generation still releases the lock.
+				const signature = JSON.stringify([medId, refillPacks, refillLoose, usePrescription]);
+				if (refillAttemptRef.current?.signature !== signature) {
+					try {
+						refillAttemptRef.current = { signature, idempotencyKey: createIdempotencyKey() };
+					} catch (error) {
+						log.warn("[useRefill] refill key generation failed", {
+							medicationId: medId,
+							error: getErrorMessage(error),
+						});
+						reportFailure("refill.errors.failed");
+						return;
+					}
+				}
+				const { idempotencyKey } = refillAttemptRef.current;
 				let res: Response | null = null;
 				try {
 					res = await authFetch(`/api/medications/${medId}/refill`, {
 						method: "POST",
-						headers: { "Content-Type": "application/json" },
+						headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
 						body: JSON.stringify({
 							packsAdded: refillPacks,
 							loosePillsAdded: refillLoose,
@@ -260,10 +289,11 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 							status: res.status,
 						});
 					}
-					// The request may have been stored, and the endpoint has no idempotency key, so nothing is
-					// retried. The user hears about the unknown outcome right away. The lock is still held until the
-					// silent reload has finished, so a correction can never be computed from the stock from before a
-					// refill that was stored after all. The reload says nothing about the result.
+					// The request may have been stored. Nothing is retried automatically; a manual retry of the same
+					// dialog reuses the Idempotency-Key, so the server answers with the stored result instead of
+					// adding the stock again. The user hears about the unknown outcome right away. The lock is still
+					// held until the silent reload has finished, so a correction can never be computed from the stock
+					// from before a refill that was stored after all. The reload says nothing about the result.
 					reportFailure("refill.errors.unknown");
 					await loadMeds({ silent: true });
 					return;
@@ -274,6 +304,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 					reportFailure(res.status === 409 ? "refill.errors.conflict" : "refill.errors.failed");
 					return;
 				}
+				if (ownsLock()) refillAttemptRef.current = null;
 				// Reload medications to get updated stock. The lock is held until the reload has finished, so a
 				// correction can never be computed from the stock from before this refill.
 				const stockReloaded = loadMeds();

@@ -1236,7 +1236,9 @@ export function MedDetailModal({
 					)}
 					{refillHistoryLoading && !refillHistoryFailed && (
 						<div className={classes["med-detail-section"]}>
-							<span className={classes["med-detail-label"]}>{t("refill.historyLoading")}</span>
+							<span className={classes["med-detail-label"]} role="status" aria-live="polite">
+								{t("refill.historyLoading")}
+							</span>
 						</div>
 					)}
 					{refillHistory.length > 0 && (

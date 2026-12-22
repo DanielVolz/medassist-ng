@@ -1130,7 +1130,8 @@ describe("MedDetailModal refill history check", () => {
 	it("says that the history is loading instead of showing nothing", () => {
 		render(<MedDetailModal {...defaultProps} refillHistoryLoading={true} />);
 
-		expect(screen.getByText("refill.historyLoading")).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("refill.historyLoading");
+		expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
@@ -1142,7 +1143,7 @@ describe("MedDetailModal refill history check", () => {
 		render(<MedDetailModal {...defaultProps} refillHistory={refillHistory} refillHistoryLoading={true} />);
 
 		expect(screen.getByRole("button", { name: /refill\.history \(1\)/i })).toBeInTheDocument();
-		expect(screen.getByText("refill.historyLoading")).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("refill.historyLoading");
 	});
 
 	it("shows neither a notice nor a loading text for a loaded empty history", () => {

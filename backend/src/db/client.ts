@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { type Client, createClient, type Transaction } from "@libsql/client";
 import dotenv from "dotenv";
+import type { BatchItem, BatchResponse } from "drizzle-orm/batch";
 import { drizzle } from "drizzle-orm/libsql";
 import { parseBoolEnv } from "../utils/env-parsing.js";
 import { log } from "../utils/logger.js";
@@ -64,6 +65,21 @@ try {
 }
 
 export const db = drizzle(client);
+
+/**
+ * Read several queries from one database state, so values derived from them never mix baselines.
+ *
+ * The libSQL file driver runs a batch synchronously on one connection inside one transaction: no write can commit
+ * between its statements, while separate awaited reads yield to the event loop between them. A read transaction
+ * held across awaits is not an alternative: the default rollback journal makes every concurrent writer fail with
+ * SQLITE_BUSY while it is open. Only independent queries fit, so a dependent read must be turned into a
+ * user-scoped query that is filtered afterwards.
+ */
+export function readSnapshot<T extends readonly [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]>(
+	queries: T
+): Promise<BatchResponse<T>> {
+	return db.batch(queries);
+}
 
 let immediateWriteTail = Promise.resolve();
 

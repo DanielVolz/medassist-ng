@@ -45,6 +45,7 @@ function isBusyError(error: unknown): boolean {
 const writerSource = `import { createClient } from "@libsql/client";
 const client = createClient({ url: process.env.MEDASSIST_DB_URL });
 const mode = process.env.MEDASSIST_WRITER_MODE;
+let failCommitOnce = mode === "retry";
 
 async function correct(looseTablets, effectMilli) {
 	const transaction = await client.transaction("write");
@@ -61,14 +62,21 @@ async function correct(looseTablets, effectMilli) {
 
 async function correctAndCommit(looseTablets, effectMilli) {
 	for (let attempt = 0; attempt < 2000; attempt++) {
+		let transaction;
 		try {
-			const transaction = await correct(looseTablets, effectMilli);
+			transaction = await correct(looseTablets, effectMilli);
+			if (failCommitOnce) {
+				failCommitOnce = false;
+				throw new Error("SQLITE_BUSY: simulated commit failure");
+			}
 			await transaction.commit();
-			transaction.close();
 			return;
 		} catch (error) {
+			if (transaction) await transaction.rollback();
 			if (!/SQLITE_BUSY|database is locked/i.test(String(error))) throw error;
 			await new Promise((resolve) => setTimeout(resolve, 1));
+		} finally {
+			transaction?.close();
 		}
 	}
 	throw new Error("correction could not commit");
@@ -93,7 +101,7 @@ if (mode === "hold") {
 	await client.close();
 }`;
 
-function spawnWriter(mode: "hold" | "loop", rounds = 0) {
+function spawnWriter(mode: "hold" | "loop" | "retry", rounds = 0) {
 	return spawn(process.execPath, ["--input-type=module", "--eval", writerSource], {
 		cwd: resolve(process.cwd()),
 		env: {
@@ -104,6 +112,13 @@ function spawnWriter(mode: "hold" | "loop", rounds = 0) {
 		},
 		stdio: ["pipe", "pipe", "pipe"],
 	});
+}
+
+async function stopWriter(child: ReturnType<typeof spawn>): Promise<void> {
+	if (child.exitCode !== null || child.signalCode !== null) return;
+	const exited = once(child, "exit");
+	child.kill();
+	await exited;
 }
 
 async function waitForChildLine(child: ReturnType<typeof spawn>, expected: string): Promise<void> {
@@ -173,17 +188,21 @@ describe("GET /doses/taken stock snapshot against an independent writer", () => 
 		expect(await readStockExact()).toBe(BEFORE_STOCK);
 
 		const writer = spawnWriter("hold");
-		await waitForChildLine(writer, "held\n");
-		// The rollback journal lets a reader proceed while a writer holds the reserved lock, and the uncommitted
-		// correction stays invisible: the stock is the whole pre-correction one, never a partial mix.
-		expect(await readStockExact()).toBe(BEFORE_STOCK);
+		try {
+			await waitForChildLine(writer, "held\n");
+			// The rollback journal lets a reader proceed while a writer holds the reserved lock, and the uncommitted
+			// correction stays invisible: the stock is the whole pre-correction one, never a partial mix.
+			expect(await readStockExact()).toBe(BEFORE_STOCK);
 
-		const committed = waitForChildLine(writer, "committed\n");
-		writer.stdin?.write("commit\n");
-		await committed;
-		const [code] = await once(writer, "exit");
-		expect(code).toBe(0);
-		expect(await readStockExact()).toBe(AFTER_STOCK);
+			const committed = waitForChildLine(writer, "committed\n");
+			writer.stdin?.write("commit\n");
+			await committed;
+			const [code] = await once(writer, "exit");
+			expect(code).toBe(0);
+			expect(await readStockExact()).toBe(AFTER_STOCK);
+		} finally {
+			await stopWriter(writer);
+		}
 	});
 
 	it("releases its lock when the read finishes, so a writer can commit immediately afterwards", async () => {
@@ -192,40 +211,75 @@ describe("GET /doses/taken stock snapshot against an independent writer", () => 
 
 		// A writer that fails to commit with SQLITE_BUSY here would mean the read left a lock open.
 		const writer = spawnWriter("loop", 1);
-		await waitForChildLine(writer, "done\n");
-		const [code] = await once(writer, "exit");
-		expect(code).toBe(0);
+		try {
+			await waitForChildLine(writer, "done\n");
+			const [code] = await once(writer, "exit");
+			expect(code).toBe(0);
+			expect(await readStockExact()).toBe(BEFORE_STOCK);
+		} finally {
+			await stopWriter(writer);
+		}
+	});
+
+	it("retries after a simulated busy commit without retaining its transaction", async () => {
+		await resetState();
+		const writer = spawnWriter("retry", 1);
+		try {
+			await waitForChildLine(writer, "done\n");
+			const [code] = await once(writer, "exit");
+			expect(code).toBe(0);
+			expect(await readStockExact()).toBe(BEFORE_STOCK);
+		} finally {
+			await stopWriter(writer);
+		}
+	});
+
+	it("releases a held writer when a test fails", async () => {
+		await resetState();
+		const writer = spawnWriter("hold");
+		try {
+			await waitForChildLine(writer, "held\n");
+		} finally {
+			await stopWriter(writer);
+		}
+		expect(writer.signalCode).not.toBeNull();
+		await resetState();
 		expect(await readStockExact()).toBe(BEFORE_STOCK);
 	});
 
 	it("returns only pre- or post-correction stock while a writer keeps committing corrections", async () => {
 		await resetState();
 		const writer = spawnWriter("loop", 60);
-		await waitForChildLine(writer, "started\n");
+		try {
+			await waitForChildLine(writer, "started\n");
 
-		let writerExited = false;
-		const exited = once(writer, "exit").then(([code]) => {
-			writerExited = true;
-			return code as number;
-		});
-		const observed = new Set<number>();
-		let successfulReads = 0;
-		const deadline = Date.now() + 20_000;
-		while (!writerExited && Date.now() < deadline) {
-			try {
-				observed.add(await readStockExact());
-				successfulReads += 1;
-			} catch (error) {
-				// Contention may fail a read outright; it must never return a mixed value.
-				expect(isBusyError(error), `unexpected read failure: ${String(error)}`).toBe(true);
+			let writerExited = false;
+			const exited = once(writer, "exit").then(([code]) => {
+				writerExited = true;
+				return code as number;
+			});
+			const observed = new Set<number>();
+			let successfulReads = 0;
+			const deadline = Date.now() + 20_000;
+			while (!writerExited && Date.now() < deadline) {
+				try {
+					observed.add(await readStockExact());
+					successfulReads += 1;
+				} catch (error) {
+					// Contention may fail a read outright; it must never return a mixed value.
+					expect(isBusyError(error), `unexpected read failure: ${String(error)}`).toBe(true);
+				}
+				await new Promise((resolveTick) => setImmediate(resolveTick));
 			}
-			await new Promise((resolveTick) => setImmediate(resolveTick));
-		}
 
-		expect(await exited).toBe(0);
-		expect(successfulReads).toBeGreaterThan(0);
-		for (const stock of observed) {
-			expect([BEFORE_STOCK, AFTER_STOCK], `observed mixed-baseline stock ${stock}`).toContain(stock);
+			expect(writerExited, "writer did not finish within the loop deadline").toBe(true);
+			expect(await exited).toBe(0);
+			expect(successfulReads).toBeGreaterThan(0);
+			for (const stock of observed) {
+				expect([BEFORE_STOCK, AFTER_STOCK], `observed mixed-baseline stock ${stock}`).toContain(stock);
+			}
+		} finally {
+			await stopWriter(writer);
 		}
-	});
+	}, 40_000);
 });

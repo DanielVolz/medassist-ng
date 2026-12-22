@@ -14,7 +14,7 @@ import {
 } from "../types";
 import { log } from "../utils/logger";
 import { findMedCoverage, getCoverageStockFloor } from "../utils/schedule";
-import type { LoadMedications } from "./useMedications";
+import { LOAD_DEADLINE_MS, type LoadMedications, withDeadline } from "./useMedications";
 import { useModalHistory } from "./useModalHistory";
 
 // A server error status does not establish that the refill was rolled back. The backend commits the refill
@@ -31,6 +31,17 @@ function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+// The refill history the detail shows. It belongs to one medication; `failed` keeps a failure visible while a retry
+// runs, so a failed check is never mistaken for a medication without refills.
+interface RefillHistoryState {
+	medId: number | null;
+	entries: RefillEntry[];
+	loading: boolean;
+	failed: boolean;
+}
+
+const EMPTY_REFILL_HISTORY: RefillHistoryState = { medId: null, entries: [], loading: false, failed: false };
+
 export interface UseRefillReturn {
 	// Refill state
 	showRefillModal: boolean;
@@ -45,6 +56,8 @@ export interface UseRefillReturn {
 	refillSaving: boolean;
 	refillError: string | null;
 	refillHistory: RefillEntry[];
+	refillHistoryLoading: boolean;
+	refillHistoryFailed: boolean;
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
 
@@ -92,7 +105,10 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	// global feedback in the current language.
 	const [refillErrorKey, setRefillErrorKey] = useState<RefillErrorKey | null>(null);
 	const refillError = refillErrorKey === null ? null : t(refillErrorKey);
-	const [refillHistory, setRefillHistory] = useState<RefillEntry[]>([]);
+	const [history, setHistory] = useState<RefillHistoryState>(EMPTY_REFILL_HISTORY);
+	// The newest history request. Only its response is applied, and its medication tells which history the
+	// detail shows. Clearing the state drops it, so the response of a previous identity is never applied.
+	const historyRequestRef = useRef<{ medId: number } | null>(null);
 	const [refillHistoryExpanded, setRefillHistoryExpanded] = useState(false);
 	// A stock mutation (refill or correction) holds the one shared lock from sending until the request has
 	// settled, even when its dialog is dismissed meanwhile. Neither dialog can be opened and neither mutation
@@ -161,7 +177,8 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		setEditStockSaving(false);
 		setShowRefillModal(false);
 		resetRefillForm();
-		setRefillHistory([]);
+		historyRequestRef.current = null;
+		setHistory(EMPTY_REFILL_HISTORY);
 		setRefillHistoryExpanded(false);
 		setShowEditStockModal(false);
 		setEditStockFullBlisters(0);
@@ -170,19 +187,35 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		setEditStockMedication(null);
 	}, [resetRefillForm]);
 
-	// Load refill history for a medication
+	// Load refill history for a medication. Loading is newest-wins: a response that is no longer the newest
+	// request is dropped, so one medication's history can never replace another's. The entries of another
+	// medication disappear at once; a reload of the same medication keeps its entries and a visible failure
+	// until the result is known.
 	const loadRefillHistory = useCallback(
 		async (medId: number) => {
+			const request = { medId };
+			const fetchRefillHistory = async (id: number): Promise<RefillEntry[]> => {
+				const res = await authFetch(`/api/medications/${id}/refills`);
+				if (!res.ok) throw new Error(`HTTP ${res.status}`);
+				const data = await res.json();
+				const entries: unknown = Array.isArray(data) ? data : data?.refills;
+				if (!Array.isArray(entries)) throw new Error("Invalid refill history response");
+				return entries;
+			};
+			historyRequestRef.current = request;
+			setHistory((current) =>
+				current.medId === medId ? { ...current, loading: true } : { medId, entries: [], loading: true, failed: false }
+			);
 			try {
-				const res = await authFetch(`/api/medications/${medId}/refills`);
-				if (res.ok) {
-					const data = await res.json();
-					setRefillHistory(Array.isArray(data) ? data : data.refills || []);
-				} else {
-					setRefillHistory([]);
-				}
-			} catch {
-				setRefillHistory([]);
+				// The whole request, including reading the body, has a deadline: a hung connection ends as a failure
+				// that the user can retry instead of keeping the loading state or a disabled Retry forever.
+				const entries = await withDeadline(fetchRefillHistory(medId), LOAD_DEADLINE_MS);
+				if (historyRequestRef.current !== request) return;
+				setHistory({ medId, entries, loading: false, failed: false });
+			} catch (error) {
+				if (historyRequestRef.current !== request) return;
+				log.warn("[useRefill] refill history request failed", { medicationId: medId, error: getErrorMessage(error) });
+				setHistory({ medId, entries: [], loading: false, failed: true });
 			}
 		},
 		[authFetch]
@@ -234,6 +267,13 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 				}
 				if (ownsLock()) showFeedback({ message: t(errorKey), tone: "error" });
 			};
+			// The refill may be stored (a success or an unknown outcome), so the history that the detail shows for
+			// this medication is outdated, also after the dialog was dismissed. The reload is not awaited: it reports
+			// its own state, and a hung request must not keep the lock. The history of another medication is left
+			// alone.
+			const reloadShownHistory = () => {
+				if (ownsLock() && historyRequestRef.current?.medId === medId) void loadRefillHistory(medId);
+			};
 			setRefillSaving(true);
 			setRefillErrorKey(null);
 			try {
@@ -265,6 +305,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 					// silent reload has finished, so a correction can never be computed from the stock from before a
 					// refill that was stored after all. The reload says nothing about the result.
 					reportFailure("refill.errors.unknown");
+					reloadShownHistory();
 					await loadMeds({ silent: true });
 					return;
 				}
@@ -277,14 +318,12 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 				// Reload medications to get updated stock. The lock is held until the reload has finished, so a
 				// correction can never be computed from the stock from before this refill.
 				const stockReloaded = loadMeds();
-				// A dismissed dialog leaves nothing to close, and its refill history may belong to another
-				// medication by now.
+				// A dismissed dialog leaves nothing to close.
 				if (isDialogLive()) {
 					resetRefillForm();
 					closeRefillModal();
-					// Reload refill history
-					await loadRefillHistory(medId);
 				}
+				reloadShownHistory();
 				await stockReloaded;
 			} finally {
 				if (mutationLockRef.current === token) {
@@ -538,7 +577,9 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 		setUsePrescriptionRefill,
 		refillSaving,
 		refillError,
-		refillHistory,
+		refillHistory: history.entries,
+		refillHistoryLoading: history.loading,
+		refillHistoryFailed: history.failed,
 		refillHistoryExpanded,
 		setRefillHistoryExpanded,
 		showEditStockModal,

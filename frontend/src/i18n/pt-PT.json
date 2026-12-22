@@ -606,6 +606,11 @@
       "title": "A reserva pode estar desatualizada",
       "message": "Não foi possível carregar os dados mais recentes dos medicamentos, por isso a reserva apresentada pode estar desatualizada. O reabastecimento, a correção da reserva, a edição de medicamentos existentes e o seu registo ficam em pausa até os dados serem atualizados."
     },
+    "historyLoadFailed": {
+      "title": "Não foi possível carregar o histórico de recarga",
+      "message": "Não foi possível carregar o histórico de recarga, por isso não é claro se falta nele alguma recarga. Tente novamente antes de reabastecer outra vez, para evitar registar o reabastecimento duas vezes."
+    },
+    "historyLoading": "A carregar o histórico de recarga…",
     "packs": "Caixas para adicionar",
     "pillsToAdd": "Comprimidos para adicionar",
     "puffsToAdd": "Inalações a adicionar",

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MedDetailModal } from "../../components/MedDetailModal";
 import type { MedicationLoadResult } from "../../hooks/useMedications";
@@ -85,6 +85,9 @@ const defaultProps = {
 	refillSaving: false,
 	refillError: null,
 	refillHistory: [] as RefillEntry[],
+	refillHistoryLoading: false,
+	refillHistoryFailed: false,
+	onRetryRefillHistory: vi.fn().mockResolvedValue(undefined),
 	refillHistoryExpanded: false,
 	onRefillHistoryExpandedChange: vi.fn(),
 	onSubmitRefill: vi.fn(),
@@ -1096,6 +1099,58 @@ describe("MedDetailModal with refill history", () => {
 		fireEvent.click(screen.getByRole("button", { name: /refill\.history \(1\)/i }));
 
 		expect(onRefillHistoryExpandedChange).toHaveBeenCalledWith(true);
+	});
+});
+
+describe("MedDetailModal refill history check", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("offers a retry when the history could not be loaded and shows no history section", async () => {
+		const onRetryRefillHistory = vi.fn().mockResolvedValue(undefined);
+
+		render(<MedDetailModal {...defaultProps} refillHistoryFailed={true} onRetryRefillHistory={onRetryRefillHistory} />);
+
+		const alert = screen.getByRole("alert");
+		expect(within(alert).getByText("refill.historyLoadFailed.title")).toBeInTheDocument();
+		expect(within(alert).getByText("refill.historyLoadFailed.message")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /refill\.history/i })).not.toBeInTheDocument();
+		fireEvent.click(within(alert).getByRole("button", { name: "common.retry" }));
+		await waitFor(() => expect(onRetryRefillHistory).toHaveBeenCalledTimes(1));
+	});
+
+	it("keeps the failure visible while the retry runs", () => {
+		render(<MedDetailModal {...defaultProps} refillHistoryFailed={true} refillHistoryLoading={true} />);
+
+		expect(screen.getByRole("alert")).toBeInTheDocument();
+		expect(screen.queryByText("refill.historyLoading")).not.toBeInTheDocument();
+	});
+
+	it("says that the history is loading instead of showing nothing", () => {
+		render(<MedDetailModal {...defaultProps} refillHistoryLoading={true} />);
+
+		expect(screen.getByRole("status")).toHaveTextContent("refill.historyLoading");
+		expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("keeps the entries visible and says that a reload runs", () => {
+		const refillHistory: RefillEntry[] = [
+			{ id: 1, refillDate: new Date().toISOString(), packsAdded: 1, loosePillsAdded: 0, quantityAdded: 30 },
+		];
+
+		render(<MedDetailModal {...defaultProps} refillHistory={refillHistory} refillHistoryLoading={true} />);
+
+		expect(screen.getByRole("button", { name: /refill\.history \(1\)/i })).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("refill.historyLoading");
+	});
+
+	it("shows neither a notice nor a loading text for a loaded empty history", () => {
+		render(<MedDetailModal {...defaultProps} />);
+
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(screen.queryByText("refill.historyLoading")).not.toBeInTheDocument();
 	});
 });
 

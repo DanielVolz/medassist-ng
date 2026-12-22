@@ -61,6 +61,7 @@ import stepperClasses from "./FormNumberStepper.module.css";
 import { Lightbox } from "./Lightbox";
 import classes from "./MedDetailModal.module.css";
 import { MedicationAvatar } from "./MedicationAvatar";
+import { RetryNotice } from "./RetryNotice";
 import { StockRefreshFailedNotice } from "./StockRefreshFailedNotice";
 
 // =============================================================================
@@ -157,6 +158,10 @@ export interface MedDetailModalProps {
 	refillSaving: boolean;
 	refillError: string | null;
 	refillHistory: RefillEntry[];
+	// A load that is running, and a load that failed: neither is an empty history.
+	refillHistoryLoading: boolean;
+	refillHistoryFailed: boolean;
+	onRetryRefillHistory: () => Promise<void>;
 	refillHistoryExpanded: boolean;
 	onRefillHistoryExpandedChange: (value: boolean) => void;
 	onSubmitRefill: (medId: number, usePrescription?: boolean) => Promise<void>;
@@ -205,6 +210,9 @@ export function MedDetailModal({
 	refillSaving,
 	refillError,
 	refillHistory,
+	refillHistoryLoading,
+	refillHistoryFailed,
+	onRetryRefillHistory,
 	refillHistoryExpanded,
 	onRefillHistoryExpandedChange,
 	onSubmitRefill,
@@ -1216,6 +1224,23 @@ export function MedDetailModal({
 					)}
 
 					{/* Refill History Section */}
+					{refillHistoryFailed && (
+						<div className={classes["med-detail-section"]}>
+							<RetryNotice
+								title={t("refill.historyLoadFailed.title")}
+								message={t("refill.historyLoadFailed.message")}
+								onRetry={onRetryRefillHistory}
+								focusTargetRef={detailModalRef}
+							/>
+						</div>
+					)}
+					{refillHistoryLoading && !refillHistoryFailed && (
+						<div className={classes["med-detail-section"]}>
+							<span className={classes["med-detail-label"]} role="status" aria-live="polite">
+								{t("refill.historyLoading")}
+							</span>
+						</div>
+					)}
 					{refillHistory.length > 0 && (
 						<div className={classes["med-detail-section"]}>
 							<h3>

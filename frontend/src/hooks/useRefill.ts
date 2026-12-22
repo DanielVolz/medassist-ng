@@ -129,6 +129,7 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 	// Editing the form invalidates a previously reported failure, except an unknown outcome: the refill may have
 	// been stored, which no edit changes, and the recovery after a failed reload still has to pass the warning on.
 	const clearEditableRefillError = useCallback(() => {
+		refillAttemptRef.current = null;
 		setRefillErrorKey((current) => (current === "refill.errors.unknown" ? current : null));
 	}, []);
 	const setRefillPacks: UseRefillReturn["setRefillPacks"] = useCallback(
@@ -253,7 +254,16 @@ export function useRefill({ refreshFailed = false }: UseRefillOptions = {}): Use
 				// Inside the try so that a failing key generation still releases the lock.
 				const signature = JSON.stringify([medId, refillPacks, refillLoose, usePrescription]);
 				if (refillAttemptRef.current?.signature !== signature) {
-					refillAttemptRef.current = { signature, idempotencyKey: createIdempotencyKey() };
+					try {
+						refillAttemptRef.current = { signature, idempotencyKey: createIdempotencyKey() };
+					} catch (error) {
+						log.warn("[useRefill] refill key generation failed", {
+							medicationId: medId,
+							error: getErrorMessage(error),
+						});
+						reportFailure("refill.errors.failed");
+						return;
+					}
 				}
 				const { idempotencyKey } = refillAttemptRef.current;
 				let res: Response | null = null;

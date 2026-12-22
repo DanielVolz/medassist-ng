@@ -444,19 +444,24 @@ describe("useRefill", () => {
 			}
 		});
 
-		it("releases the mutation lock when no key can be generated", async () => {
+		it("reports a definite failure and releases the mutation lock when no key can be generated", async () => {
 			const { result } = renderHook(() => useRefill());
 			act(() => result.current.openRefillModal());
 			vi.stubGlobal("crypto", {});
 			try {
 				await act(async () => {
-					await result.current.submitRefill(1, reloadDone()).catch(() => undefined);
+					await result.current.submitRefill(1, reloadDone());
 				});
 			} finally {
 				vi.unstubAllGlobals();
 			}
 
 			expect(result.current.refillSaving).toBe(false);
+			expect(result.current.refillError).toBe("refill.errors.failed");
+			expect(loggerMock.warn).toHaveBeenCalledWith(
+				"[useRefill] refill key generation failed",
+				expect.objectContaining({ medicationId: 1, error: expect.any(String) })
+			);
 			expect(refillKeys()).toEqual([]);
 			await act(async () => {
 				await result.current.submitRefill(1, reloadDone());
@@ -525,6 +530,37 @@ describe("useRefill", () => {
 				await result.current.submitRefill(1, reloadDone());
 			});
 
+			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
+		});
+
+		it.each([
+			[
+				"packs",
+				(api: ReturnType<typeof useRefill>) => api.setRefillPacks(2),
+				(api: ReturnType<typeof useRefill>) => api.setRefillPacks(1),
+			],
+			[
+				"loose amount",
+				(api: ReturnType<typeof useRefill>) => api.setRefillLoose(3),
+				(api: ReturnType<typeof useRefill>) => api.setRefillLoose(0),
+			],
+			[
+				"prescription",
+				(api: ReturnType<typeof useRefill>) => api.setUsePrescriptionRefill(true),
+				(api: ReturnType<typeof useRefill>) => api.setUsePrescriptionRefill(false),
+			],
+		])("uses a new key after editing %s and changing it back", async (_name, edit, undo) => {
+			mockFetch().mockRejectedValueOnce(new Error("offline"));
+			const { result } = renderHook(() => useRefill());
+			act(() => result.current.openRefillModal());
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
+			act(() => edit(result.current));
+			act(() => undo(result.current));
+			await act(async () => {
+				await result.current.submitRefill(1, reloadDone());
+			});
 			expect(refillKeys()).toEqual(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]);
 		});
 

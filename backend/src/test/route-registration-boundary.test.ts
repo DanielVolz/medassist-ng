@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Expression, Node, ObjectLiteralElementLike, SourceFile } from "typescript/unstable/ast";
+import type { Expression, Node, ObjectLiteralElementLike, SourceFile } from "typescript/ast";
 import {
 	isCallExpression,
 	isGetAccessorDeclaration,
@@ -15,8 +15,8 @@ import {
 	isShorthandPropertyAssignment,
 	isStringLiteralLikeNode,
 	isTemplateExpression,
-} from "typescript/unstable/ast";
-import { API, type Snapshot } from "typescript/unstable/sync";
+} from "typescript/ast";
+import { API, type Snapshot } from "typescript/sync";
 import { afterAll, describe, expect, it } from "vitest";
 
 const routeMethods = new Set(["get", "post", "put", "delete", "patch", "options", "head"]);
@@ -141,7 +141,7 @@ router.route("/example");
 		writeFileSync(genericFixturePath, genericFixture);
 
 		try {
-			const snapshot = getTypeScriptApi().updateSnapshot({ openFiles: [fixturePath, genericFixturePath] });
+			const snapshot = getTypeScriptApi().createSnapshot({ openFiles: [fixturePath, genericFixturePath] });
 			try {
 				const fixtureSource = getSourceFile(snapshot, fixturePath);
 				const genericSource = getSourceFile(snapshot, genericFixturePath);
@@ -152,9 +152,6 @@ router.route("/example");
 				expect(findRouteRegistrations(genericSource)).toEqual([{ method: "route", line: 1 }]);
 			} finally {
 				snapshot.dispose();
-				getTypeScriptApi()
-					.updateSnapshot({ closeFiles: [fixturePath, genericFixturePath] })
-					.dispose();
 			}
 		} finally {
 			rmSync(fixtureDirectory, { recursive: true, force: true });
@@ -164,7 +161,7 @@ router.route("/example");
 	it("keeps production HTTP route registrations under src/routes", () => {
 		const sourceRoot = join(backendRoot, "src");
 		const productionFiles = collectProductionFiles(sourceRoot, sourceRoot);
-		const snapshot = getTypeScriptApi().updateSnapshot({ openFiles: productionFiles });
+		const snapshot = getTypeScriptApi().createSnapshot({ openFiles: productionFiles });
 		let violations: string[];
 		try {
 			violations = productionFiles.flatMap((filePath) => {
@@ -175,7 +172,6 @@ router.route("/example");
 			});
 		} finally {
 			snapshot.dispose();
-			getTypeScriptApi().updateSnapshot({ closeFiles: productionFiles }).dispose();
 		}
 
 		expect(violations, "production HTTP route registrations must stay under src/routes").toEqual([]);

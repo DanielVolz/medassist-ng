@@ -163,7 +163,7 @@ jobs:
     if: needs.selection.result == 'success' && needs.selection.outputs.ui_selected == 'true'
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/playwright:v1.66.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --platform linux/amd64
     timeout-minutes: 20
     permissions:
@@ -190,6 +190,9 @@ jobs:
             shared/package-lock.json
             backend/package-lock.json
             frontend/package-lock.json
+
+      - name: Check Playwright image alignment
+        run: node --test frontend/scripts/run-ui-e2e-docker.test.mjs
 
       - name: Install shared dependencies and build contracts
         run: npm ci --prefix shared && npm run build --prefix shared

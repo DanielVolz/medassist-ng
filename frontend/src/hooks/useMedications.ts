@@ -29,9 +29,9 @@ interface LoadQueue {
 
 // A request that has not answered within this time ends its batch as failed, so a hung connection cannot keep
 // every later load waiting behind it. The late response is ignored; nothing is aborted.
-const LOAD_DEADLINE_MS = 15_000;
+export const LOAD_DEADLINE_MS = 15_000;
 
-function withDeadline<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
+export function withDeadline<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = new Promise<never>((_resolve, reject) => {
 		timer = setTimeout(() => reject(new Error(`Timed out after ${milliseconds} ms`)), milliseconds);

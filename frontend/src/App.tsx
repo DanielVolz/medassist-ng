@@ -278,6 +278,9 @@ function AppContent() {
 		refillSaving,
 		refillError,
 		refillHistory,
+		refillHistoryLoading,
+		refillHistoryFailed,
+		loadRefillHistory,
 		refillHistoryExpanded,
 		setRefillHistoryExpanded,
 		showEditStockModal,
@@ -822,6 +825,9 @@ function AppContent() {
 						refillSaving={refillSaving}
 						refillError={refillError}
 						refillHistory={refillHistory}
+						refillHistoryLoading={refillHistoryLoading}
+						refillHistoryFailed={refillHistoryFailed}
+						onRetryRefillHistory={() => loadRefillHistory(stockCorrectionMed.id)}
 						refillHistoryExpanded={refillHistoryExpanded}
 						onRefillHistoryExpandedChange={setRefillHistoryExpanded}
 						onSubmitRefill={handleSubmitRefill}

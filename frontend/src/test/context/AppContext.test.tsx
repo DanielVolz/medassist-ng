@@ -291,6 +291,8 @@ describe("useAppContext", () => {
 			refillSaving: false,
 			refillError: null,
 			refillHistory: [],
+			refillHistoryLoading: false,
+			refillHistoryFailed: false,
 			refillHistoryExpanded: false,
 			setRefillHistoryExpanded: vi.fn(),
 			showEditStockModal: false,

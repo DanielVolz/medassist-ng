@@ -925,8 +925,28 @@ export async function medicationRoutes(app: FastifyInstance) {
 				if (stockFieldsChanged) {
 					await neutralizeAsNeededStockEffects(transactionDb, userId, idNum, changedAt);
 				}
+
+				// Migrate dose tracking IDs when the intake schedule changes. Inside this transaction a failure
+				// rolls the schedule update back instead of leaving rows half-migrated.
+				try {
+					await migrateDoseIdsForScheduleChange({
+						database: transactionDb,
+						userId,
+						medicationId: idNum,
+						oldIntakes,
+						newIntakes: intakes,
+						log: req.log,
+					});
+				} catch (error) {
+					req.log.error(
+						{ err: error, userId, medicationId: idNum },
+						"[Medications] Dose ID migration failed; the schedule update is rolled back"
+					);
+					throw error;
+				}
+
 				if (!crossesZeroScheduleBoundary || stockFieldsChanged) {
-					return { medication: updated, oldIntakes };
+					return { medication: updated };
 				}
 
 				const stockAfterTransition = computeMedicationCurrentStockRaw({
@@ -945,22 +965,12 @@ export async function medicationRoutes(app: FastifyInstance) {
 					.returning();
 				if (!rebased) throw new Error("Medication disappeared during schedule stock rebase");
 
-				return { medication: rebased, oldIntakes };
+				return { medication: rebased };
 			});
 
 			if (!transition) return reply.notFound();
 			const result = [transition.medication];
 			const asNeededStockEffect = (await getActiveAsNeededStockEffectMilli(db, userId, result[0].id)) / 1000;
-
-			// Migrate dose tracking IDs when the intake schedule changes
-			await migrateDoseIdsForScheduleChange({
-				database: db,
-				userId,
-				medicationId: idNum,
-				oldIntakes: transition.oldIntakes,
-				newIntakes: intakes,
-				log: req.log,
-			});
 
 			return {
 				id: result[0].id,

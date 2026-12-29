@@ -1,6 +1,6 @@
 FROM node:22.23.5-bookworm AS node-runtime
 
-FROM mcr.microsoft.com/playwright:v1.66.0-noble
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
 
 COPY --from=node-runtime /usr/local/ /usr/local/
 

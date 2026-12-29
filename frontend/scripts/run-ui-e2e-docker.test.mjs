@@ -10,15 +10,22 @@ import {
 test("builds a pinned Node 22/npm 10 runtime over the matching Playwright browser image", () => {
 	const plan = createRunnerImagePlan();
 	const dockerfile = readFileSync(plan.dockerfile, "utf8");
+	const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	const workflow = readFileSync(new URL("../../.github/workflows/e2e.yml", import.meta.url), "utf8");
+	const version = packageJson.devDependencies["@playwright/test"];
 
-	assert.equal(plan.image, "medassist-ui-playwright:v1.66.0-node22.23.5-npm10.9.9");
+	assert.equal(plan.image, "medassist-ui-playwright:v1.66.1-node22.23.5-npm10.9.9");
+	assert.match(version, /^\d+\.\d+\.\d+$/);
+	assert.ok(plan.image.includes(`:v${version}-`));
+	assert.ok(dockerfile.includes(`FROM mcr.microsoft.com/playwright:v${version}-noble`));
+	assert.ok(workflow.includes(`image: mcr.microsoft.com/playwright:v${version}-noble`));
 	assert.deepEqual(plan.args.slice(0, 3), [
 		"build",
 		"--platform=linux/amd64",
 		"--file",
 	]);
 	assert.match(dockerfile, /FROM node:22\.23\.5-bookworm AS node-runtime/);
-	assert.match(dockerfile, /FROM mcr\.microsoft\.com\/playwright:v1\.66\.0-noble/);
+	assert.match(dockerfile, /FROM mcr\.microsoft\.com\/playwright:v1\.66\.1-noble/);
 	assert.match(dockerfile, /test .*10\.9\.9/);
 });
 
@@ -80,7 +87,7 @@ test("builds shard-specific Docker resources, Playwright selection, and report p
 	assert.ok(first.args.includes("/work/shared/dist:rw,exec"));
 	assert.ok(first.args.includes(`PLAYWRIGHT_OUTPUT_DIR=${first.outputDir}`));
 	assert.ok(first.args.includes(`PLAYWRIGHT_HTML_OUTPUT_DIR=${first.reportDir}`));
-	assert.ok(first.args.includes("medassist-ui-playwright:v1.66.0-node22.23.5-npm10.9.9"));
+	assert.ok(first.args.includes("medassist-ui-playwright:v1.66.1-node22.23.5-npm10.9.9"));
 	assert.ok(first.args.at(-1).includes('test "$(npm --version)" = "10.9.9"'));
 	assert.ok(first.args.at(-1).includes("--shard=1/2 --repeat-each=2"));
 });

@@ -149,6 +149,8 @@ export interface AppContextValue {
 	refillSaving: boolean;
 	refillError: string | null;
 	refillHistory: ReturnType<typeof useRefill>["refillHistory"];
+	refillHistoryLoading: boolean;
+	refillHistoryFailed: boolean;
 	refillHistoryExpanded: boolean;
 	setRefillHistoryExpanded: React.Dispatch<React.SetStateAction<boolean>>;
 	showEditStockModal: boolean;
@@ -535,6 +537,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 			refillSaving: refill.refillSaving,
 			refillError: refill.refillError,
 			refillHistory: refill.refillHistory,
+			refillHistoryLoading: refill.refillHistoryLoading,
+			refillHistoryFailed: refill.refillHistoryFailed,
 			refillHistoryExpanded: refill.refillHistoryExpanded,
 			setRefillHistoryExpanded: refill.setRefillHistoryExpanded,
 			showEditStockModal: refill.showEditStockModal,

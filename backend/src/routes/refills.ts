@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, desc, eq, like } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -40,6 +41,36 @@ const refillSchema = z
 	.refine((data) => data.packsAdded > 0 || data.loosePillsAdded > 0 || data.quantityAdded > 0, {
 		message: "Must add at least one pack or some quantity",
 	});
+
+// Optional replay protection. A client that is unsure whether a refill was stored retries with the same key and
+// receives the original result instead of adding the stock a second time. The key is untrusted input: it is bounded,
+// restricted to URL-safe characters (a UUID fits) and only its hash is stored.
+const idempotencyKeySchema = z.string().regex(/^[A-Za-z0-9_-]{16,128}$/);
+
+const idempotencyHeadersOpenApiSchema = {
+	type: "object",
+	properties: {
+		"idempotency-key": {
+			type: "string",
+			description:
+				"Optional. 16-128 characters from A-Z, a-z, 0-9, '_' and '-'. Retrying with the same key and the same body returns the original result without adding stock again.",
+		},
+	},
+} as const;
+
+function sha256(value: string): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+// Fingerprint of everything that defines the request, so reusing a key for another refill is detected.
+function fingerprintRefillRequest(
+	medicationId: number,
+	data: { packsAdded: number; loosePillsAdded: number; quantityAdded: number; usePrescription: boolean }
+): string {
+	return sha256(
+		JSON.stringify([medicationId, data.packsAdded, data.loosePillsAdded, data.quantityAdded, data.usePrescription])
+	);
+}
 
 const refillBodyOpenApiSchema = {
 	type: "object",
@@ -107,6 +138,50 @@ const refillHistoryItemSchema = {
 	},
 } as const;
 
+type RefillResponseBody = {
+	success: true;
+	refill: {
+		id: number;
+		packsAdded: number;
+		loosePillsAdded: number;
+		quantityAdded: number;
+		totalPillsAdded: number;
+		refillDate: Date | string;
+	};
+	newStock: { packCount: number; looseTablets: number; totalPills: number };
+	prescription: {
+		used: boolean;
+		remainingRefills: number | null;
+		authorizedRefills: number | null;
+		lowRefillThreshold: number;
+		enabled: boolean;
+	};
+};
+
+type RefillIdempotencyRow = Pick<typeof refillHistory.$inferSelect, "requestFingerprint" | "idempotencyResponse">;
+
+async function findRefillByIdempotencyKey(
+	executor: typeof db,
+	userId: number,
+	medicationId: number,
+	keyHash: string
+): Promise<RefillIdempotencyRow | undefined> {
+	const [row] = await executor
+		.select({
+			requestFingerprint: refillHistory.requestFingerprint,
+			idempotencyResponse: refillHistory.idempotencyResponse,
+		})
+		.from(refillHistory)
+		.where(
+			and(
+				eq(refillHistory.userId, userId),
+				eq(refillHistory.medicationId, medicationId),
+				eq(refillHistory.idempotencyKeyHash, keyHash)
+			)
+		);
+	return row;
+}
+
 export async function refillRoutes(app: FastifyInstance) {
 	// All refill routes require auth
 	app.addHook("preHandler", requireAuth);
@@ -131,6 +206,7 @@ export async function refillRoutes(app: FastifyInstance) {
 		{
 			schema: {
 				params: idParamsSchema,
+				headers: idempotencyHeadersOpenApiSchema,
 				body: refillBodyOpenApiSchema,
 				response: {
 					200: refillResponseSchema,
@@ -142,11 +218,41 @@ export async function refillRoutes(app: FastifyInstance) {
 			},
 		},
 		async (req, reply) => {
+			const rawIdempotencyKey = req.headers["idempotency-key"];
+			let keyHash: string | null = null;
+			if (rawIdempotencyKey !== undefined) {
+				const idempotencyKey = idempotencyKeySchema.safeParse(rawIdempotencyKey);
+				if (!idempotencyKey.success) {
+					return reply.status(400).send({
+						error: "Idempotency-Key must be 16-128 characters from A-Z, a-z, 0-9, '_' and '-'",
+						code: "INVALID_IDEMPOTENCY_KEY",
+					});
+				}
+				keyHash = sha256(idempotencyKey.data);
+			}
+
 			const parsed = refillSchema.safeParse(req.body);
 			if (!parsed.success) return reply.status(400).send(parsed.error.format());
 
 			const medId = Number(req.params.id);
 			if (Number.isNaN(medId)) return reply.badRequest("Invalid medication id");
+			const requestFingerprint = fingerprintRefillRequest(medId, parsed.data);
+
+			// A retry resolves before any validation against the current medication: the first request may have
+			// used up the prescription refills or changed the stock, which must not turn its replay into a conflict.
+			// A key used for a different request is rejected instead of silently returning another refill's result.
+			const replayOrReject = (existing: RefillIdempotencyRow) => {
+				if (existing.requestFingerprint !== requestFingerprint) {
+					return reply.status(409).send({
+						error: "Idempotency-Key was already used for a different refill request",
+						code: "IDEMPOTENCY_KEY_REUSED",
+					});
+				}
+				// The response is stored in the same transaction as the key, so a keyed row always has it.
+				if (!existing.idempotencyResponse) throw new Error("Stored idempotent refill has no response to replay");
+				reply.header("Idempotent-Replay", "true");
+				return reply.status(200).send(JSON.parse(existing.idempotencyResponse) as RefillResponseBody);
+			};
 
 			const userId = await getUserId(req, reply);
 
@@ -156,6 +262,11 @@ export async function refillRoutes(app: FastifyInstance) {
 				.from(medications)
 				.where(and(eq(medications.id, medId), eq(medications.userId, userId)));
 			if (!med) return reply.notFound("Medication not found");
+
+			if (keyHash) {
+				const existing = await findRefillByIdempotencyKey(db, userId, medId, keyHash);
+				if (existing) return replayOrReject(existing);
+			}
 
 			const { packsAdded, loosePillsAdded, quantityAdded, usePrescription } = parsed.data;
 			const packageType = normalizePackageType(med.packageType);
@@ -206,6 +317,12 @@ export async function refillRoutes(app: FastifyInstance) {
 				: (med.prescriptionRemainingRefills ?? null);
 
 			const mutation = await withImmediateWriteTransaction(async (transactionDb) => {
+				// The writer lock serializes concurrent requests, so a duplicate that raced past the lookup above
+				// sees the first request's committed row here instead of applying the refill a second time.
+				if (keyHash) {
+					const existing = await findRefillByIdempotencyKey(transactionDb, userId, medId, keyHash);
+					if (existing) return { kind: "replay" as const, existing };
+				}
 				const [current] = await transactionDb
 					.select()
 					.from(medications)
@@ -313,40 +430,48 @@ export async function refillRoutes(app: FastifyInstance) {
 						packsAdded: effectivePacksAdded,
 						loosePillsAdded: effectiveLoosePillsAdded,
 						usedPrescription: usePrescription,
+						idempotencyKeyHash: keyHash,
+						requestFingerprint: keyHash ? requestFingerprint : null,
 					})
 					.returning();
-				return { refill, stockAfterRefill, newPackCount, newLooseTablets };
+				const body: RefillResponseBody = {
+					success: true,
+					refill: {
+						id: refill.id,
+						packsAdded: effectivePacksAdded,
+						loosePillsAdded: effectiveLoosePillsAdded,
+						quantityAdded: totalPillsAdded,
+						totalPillsAdded,
+						refillDate: refill.refillDate,
+					},
+					newStock: {
+						packCount: newPackCount,
+						looseTablets: newLooseTablets,
+						totalPills: stockAfterRefill,
+					},
+					prescription: {
+						used: usePrescription,
+						remainingRefills: newRemainingRefills,
+						authorizedRefills: med.prescriptionAuthorizedRefills ?? null,
+						lowRefillThreshold: med.prescriptionLowRefillThreshold ?? 1,
+						enabled: med.prescriptionEnabled ?? false,
+					},
+				};
+				if (keyHash) {
+					await transactionDb
+						.update(refillHistory)
+						.set({ idempotencyResponse: JSON.stringify(body) })
+						.where(eq(refillHistory.id, refill.id));
+				}
+				return { kind: "stored" as const, body };
 			});
 			if (!mutation) return reply.notFound("Medication not found");
 			if (mutation === "conflict") return reply.status(409).send({ error: "Medication changed; retry refill" });
 			if (mutation === "unresolvable") {
 				return reply.status(409).send({ error: "Current stock cannot be resolved safely" });
 			}
-			const { refill, stockAfterRefill, newPackCount, newLooseTablets } = mutation;
-
-			return {
-				success: true,
-				refill: {
-					id: refill.id,
-					packsAdded: effectivePacksAdded,
-					loosePillsAdded: effectiveLoosePillsAdded,
-					quantityAdded: totalPillsAdded,
-					totalPillsAdded,
-					refillDate: refill.refillDate,
-				},
-				newStock: {
-					packCount: newPackCount,
-					looseTablets: newLooseTablets,
-					totalPills: stockAfterRefill,
-				},
-				prescription: {
-					used: usePrescription,
-					remainingRefills: newRemainingRefills,
-					authorizedRefills: med.prescriptionAuthorizedRefills ?? null,
-					lowRefillThreshold: med.prescriptionLowRefillThreshold ?? 1,
-					enabled: med.prescriptionEnabled ?? false,
-				},
-			};
+			if (mutation.kind === "replay") return replayOrReject(mutation.existing);
+			return mutation.body;
 		}
 	);
 

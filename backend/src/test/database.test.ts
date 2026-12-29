@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +66,45 @@ it("preserves a manually taken dose and its stock effect when reopening a databa
 		}
 	} finally {
 		vi.unstubAllEnvs();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+it("applies the refill idempotency migration to a database created before it without touching existing rows", async () => {
+	const directory = mkdtempSync(resolve(tmpdir(), "medassist-refill-idempotency-upgrade-"));
+	const previousMigrations = resolve(directory, "previous");
+	const client = createClient({ url: `file:${resolve(directory, "medassist-ng.db")}` });
+	try {
+		cpSync(migrationsFolder, previousMigrations, { recursive: true });
+		const journalPath = resolve(previousMigrations, "meta/_journal.json");
+		const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+		journal.entries = journal.entries.filter(
+			(entry: { tag: string }) => entry.tag !== "0025_add_refill_idempotency_key"
+		);
+		writeFileSync(journalPath, JSON.stringify(journal));
+		const database = drizzle(client);
+		await migrate(database, { migrationsFolder: previousMigrations });
+		const before = await client.execute("PRAGMA table_info(refill_history)");
+		expect(before.rows.map((column) => column.name)).not.toContain("idempotency_key_hash");
+		await client.execute("INSERT INTO users (id, username) VALUES (1, 'refill-upgrade-user')");
+		await client.execute("INSERT INTO medications (id, user_id, name) VALUES (1, 1, 'Existing medication')");
+		await client.execute("INSERT INTO refill_history (medication_id, user_id, packs_added) VALUES (1, 1, 3)");
+
+		await migrate(database, { migrationsFolder });
+
+		const rows = await client.execute(
+			"SELECT packs_added, idempotency_key_hash, request_fingerprint, idempotency_response FROM refill_history"
+		);
+		expect(rows.rows).toEqual([
+			{ packs_added: 3, idempotency_key_hash: null, request_fingerprint: null, idempotency_response: null },
+		]);
+		const index = await client.execute(
+			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'refill_history_owner_medication_key_unique'"
+		);
+		expect(String(index.rows[0]?.sql)).toContain("WHERE");
+		expect((await runAlterMigrations(client)).errors).toEqual([]);
+	} finally {
+		client.close();
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
@@ -370,6 +409,42 @@ describe("Database Client Utilities", () => {
 			});
 			const rows = await client.execute("SELECT avatar_url, oidc_picture_url FROM users");
 			expect(rows.rows).toEqual([{ avatar_url: "local.webp", oidc_picture_url: "" }]);
+			expect((await runAlterMigrations(client)).success).toBe(true);
+		});
+
+		it("adds the refill idempotency columns and index to a legacy database and keeps old rows unkeyed", async () => {
+			await client.execute("DROP INDEX refill_history_owner_medication_key_unique");
+			for (const column of ["idempotency_key_hash", "request_fingerprint", "idempotency_response"]) {
+				await client.execute(`ALTER TABLE refill_history DROP COLUMN ${column}`);
+			}
+			await client.execute("INSERT INTO users (id, username) VALUES (1, 'refill-legacy-user')");
+			await client.execute("INSERT INTO medications (id, user_id, name) VALUES (1, 1, 'Legacy medication')");
+			await client.execute(
+				"INSERT INTO refill_history (medication_id, user_id, packs_added) VALUES (1, 1, 1), (1, 1, 2)"
+			);
+
+			const result = await runAlterMigrations(client);
+
+			expect(result).toEqual({ success: true, errors: [] });
+			const columns = await client.execute("PRAGMA table_info(refill_history)");
+			for (const name of ["idempotency_key_hash", "request_fingerprint", "idempotency_response"]) {
+				expect(columns.rows.find((column) => column.name === name)).toMatchObject({ notnull: 0, dflt_value: null });
+			}
+			const rows = await client.execute(
+				"SELECT packs_added, idempotency_key_hash, request_fingerprint, idempotency_response FROM refill_history ORDER BY id"
+			);
+			expect(rows.rows.map((row) => [row.packs_added, row.idempotency_key_hash, row.request_fingerprint])).toEqual([
+				[1, null, null],
+				[2, null, null],
+			]);
+			await client.execute(
+				"INSERT INTO refill_history (medication_id, user_id, packs_added, idempotency_key_hash) VALUES (1, 1, 1, 'hash')"
+			);
+			await expect(
+				client.execute(
+					"INSERT INTO refill_history (medication_id, user_id, packs_added, idempotency_key_hash) VALUES (1, 1, 1, 'hash')"
+				)
+			).rejects.toThrow(/UNIQUE constraint failed/);
 			expect((await runAlterMigrations(client)).success).toBe(true);
 		});
 

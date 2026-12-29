@@ -132,6 +132,9 @@ export async function runAlterMigrations(client: Client): Promise<{ success: boo
 		`ALTER TABLE users ADD COLUMN verified_oidc_email text NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN oidc_picture_url text NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN credential_version integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE refill_history ADD COLUMN idempotency_key_hash text`,
+		`ALTER TABLE refill_history ADD COLUMN request_fingerprint text`,
+		`ALTER TABLE refill_history ADD COLUMN idempotency_response text`,
 	];
 
 	for (const sql of alterMigrations) {
@@ -298,6 +301,7 @@ export async function runAlterMigrations(client: Client): Promise<{ success: boo
 		`CREATE UNIQUE INDEX IF NOT EXISTS as_needed_intake_events_replacement_unique ON as_needed_intake_events(replaces_event_id) WHERE replaces_event_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS as_needed_intake_events_medication_occurred_idx ON as_needed_intake_events(user_id, medication_id, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS as_needed_intake_events_owner_status_occurred_idx ON as_needed_intake_events(user_id, status, occurred_at)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS refill_history_owner_medication_key_unique ON refill_history(user_id, medication_id, idempotency_key_hash) WHERE idempotency_key_hash IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS api_keys_user_id_idx ON api_keys(user_id)`,
 		`CREATE INDEX IF NOT EXISTS password_reset_tokens_user_id_idx ON password_reset_tokens(user_id)`,
 		`CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_at_idx ON password_reset_tokens(expires_at)`,

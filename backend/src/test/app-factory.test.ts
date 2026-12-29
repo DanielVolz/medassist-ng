@@ -162,6 +162,23 @@ describe("createApp bootstrap defaults", () => {
 		}
 	});
 
+	it("exposes the idempotent refill replay marker to configured cross-origin browser clients", async () => {
+		const app = await buildProbeApp({ corsOrigins: ["https://medassist.example"] });
+
+		try {
+			const response = await app.inject({
+				method: "GET",
+				url: "/bootstrap-test/probe",
+				headers: { origin: "https://medassist.example" },
+			});
+
+			expect(response.headers["access-control-allow-origin"]).toBe("https://medassist.example");
+			expect(response.headers["access-control-expose-headers"]).toBe("Idempotent-Replay");
+		} finally {
+			await app.close();
+		}
+	});
+
 	it("omits HTTPS-upgrade headers outside production while keeping other Helmet defaults", async () => {
 		const app = await buildProbeApp({ isProduction: false });
 

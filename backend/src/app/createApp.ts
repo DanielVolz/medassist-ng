@@ -194,6 +194,8 @@ export async function createApp(options?: CreateAppOptions): Promise<FastifyInst
 			callback(null, {
 				origin: opts.corsOrigins,
 				credentials: true,
+				// Without this a cross-origin browser client cannot read the replay marker of an idempotent refill.
+				exposedHeaders: ["Idempotent-Replay"],
 			});
 		},
 	});

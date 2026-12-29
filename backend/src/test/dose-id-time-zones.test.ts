@@ -35,6 +35,7 @@ const { testClient, testDb, mockedEnv } = vi.hoisted(() => {
 vi.mock("../db/client.js", () => ({
 	db: testDb,
 	migrationsReady: Promise.resolve(),
+	readSnapshot: (queries: Parameters<typeof testDb.batch>[0]) => testDb.batch(queries),
 }));
 vi.mock("../plugins/env.js", () => ({ env: mockedEnv }));
 vi.mock("../plugins/auth.js", () => ({

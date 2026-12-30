@@ -4,7 +4,6 @@ import { collapseToEffectiveDoseRows, parseDoseId } from "../utils/dose-id.js";
 import { isAmountBasedPackageType } from "../utils/package-profiles.js";
 import {
 	countScheduledOccurrencesInRange,
-	getDateOnlyTimestamp,
 	getNextScheduledOccurrenceTime,
 	normalizeIntakeUsageForStock,
 	normalizeMedicationSchedule,
@@ -75,7 +74,8 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 
 		intakes.forEach((intake, intakeIndex) => {
 			const usage = normalizeIntakeUsageForStock(intake, medication.medicationForm, medication.packageType);
-			const intakeStart = parseLocalDateTime(intake.start).getTime();
+			const intakeStartDate = parseLocalDateTime(intake.start);
+			const intakeStart = intakeStartDate.getTime();
 			if (Number.isNaN(intakeStart)) return;
 
 			const effectiveStart =
@@ -93,7 +93,7 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 				peopleForThisIntake = [null];
 			}
 
-			let lastAutoConsumedDateMs = 0;
+			let lastAutoConsumedMs = 0;
 			if (effectiveStart <= nowMs) {
 				const { count: occurrences, lastOccurrenceMs } = countScheduledOccurrencesInRange(
 					intake,
@@ -103,15 +103,13 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 				consumed += occurrences * usage * peopleForThisIntake.length;
 
 				if (lastOccurrenceMs !== null) {
-					lastAutoConsumedDateMs = getDateOnlyTimestamp(new Date(lastOccurrenceMs));
+					lastAutoConsumedMs = lastOccurrenceMs;
 				}
 			}
 
-			// Known limitation (#1325): the cutoff is date-based, so an automatic-mode dose taken early on the
-			// correction or refill day can be deducted again once its scheduled occurrence passes.
-			const stockCorrectionDateOnly =
-				stockCorrectionCutoff > 0 ? getDateOnlyTimestamp(new Date(stockCorrectionCutoff)) : 0;
-			const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
+			// Compare scheduled times, not day keys, so a marked occurrence after a same-day refill
+			// remains represented until the automatic counter takes it over.
+			const earlyCutoff = Math.max(lastAutoConsumedMs, stockCorrectionCutoff);
 
 			for (const dose of relevantDoses) {
 				const parsedDose = parseDoseId(dose.doseId);
@@ -119,7 +117,14 @@ export function computeMedicationConsumed(options: CurrentStockOptions): number 
 					continue;
 				}
 
-				if (parsedDose.timestampMs > earlyCutoff) {
+				const occurrence = new Date(parsedDose.timestampMs);
+				occurrence.setHours(
+					intakeStartDate.getHours(),
+					intakeStartDate.getMinutes(),
+					intakeStartDate.getSeconds(),
+					intakeStartDate.getMilliseconds()
+				);
+				if (occurrence.getTime() > earlyCutoff) {
 					consumed += usage;
 				}
 			}

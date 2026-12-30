@@ -133,6 +133,8 @@ Measurable events are rejected atomically when current stock is zero, insufficie
 
 A stock correction treats the submitted stock as the new physical baseline. A refill first adds its quantity to the complete transaction-visible current stock and then establishes that result as the baseline. Active as-needed effects already included in either physical count remain factual history but receive a durable zero stock effect, so they are not subtracted twice. A topical application remains zero-effect throughout these operations.
 
+In automatic mode, a marked dose scheduled after a same-day correction is counted from its mark until the scheduled time, and then by the schedule. Consequently, a physical correction before that scheduled time can temporarily display the submitted count minus that marked dose.
+
 ### Retries, reversal, and journals
 
 Each opened Record now intent uses one idempotency key. A double tap, a same-intent concurrent submission, or a retry after an interrupted response resolves to the same event and stock effect. Retry the still-open intent when the result is uncertain; closing it and deliberately starting another Record now action creates a new intent. There is no persistent offline submission queue.

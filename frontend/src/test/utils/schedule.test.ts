@@ -912,6 +912,61 @@ describe("calculateCoverage", () => {
 		expect(resultEarlyTaken.all[0].medsLeft).toBe(24);
 	});
 
+	it("automatic mode keeps a same-day corrected early dose counted through its scheduled time", () => {
+		const correction = new Date(2024, 2, 15, 12);
+		const meds: Medication[] = [
+			{
+				id: 1,
+				name: "TestMed",
+				packCount: 1,
+				blistersPerPack: 1,
+				pillsPerBlister: 30,
+				looseTablets: 0,
+				lastStockCorrectionAt: correction.toISOString(),
+				takenBy: [],
+				packageType: "blister",
+				blisters: [{ usage: 1, every: 1, start: "2024-03-15T15:00:00" }],
+				updatedAt: null,
+			},
+		];
+		const doseId = `1-0-${Date.UTC(2024, 2, 15)}`;
+		const takenDoses = new Set([doseId]);
+		const takenAt = new Map([[doseId, new Date(2024, 2, 15, 13).getTime()]]);
+
+		vi.setSystemTime(new Date(2024, 2, 15, 14));
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", new Set()).all[0].medsLeft).toBe(30);
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", takenDoses, takenAt).all[0].medsLeft).toBe(29);
+		// Automatic mode also follows the schedule when the mark predates the correction.
+		const beforeCorrection = new Map([[doseId, new Date(2024, 2, 15, 10).getTime()]]);
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", takenDoses, beforeCorrection).all[0].medsLeft).toBe(29);
+
+		vi.setSystemTime(new Date(2024, 2, 15, 15));
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", takenDoses, takenAt).all[0].medsLeft).toBe(29);
+		vi.setSystemTime(new Date(2024, 2, 15, 16));
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", takenDoses, takenAt).all[0].medsLeft).toBe(29);
+	});
+
+	it.each([15, 16])("automatic mode excludes a tracked occurrence at or before correction hour %i", (hour) => {
+		const meds: Medication[] = [
+			{
+				id: 1,
+				name: "TestMed",
+				packCount: 1,
+				blistersPerPack: 1,
+				pillsPerBlister: 30,
+				looseTablets: 0,
+				lastStockCorrectionAt: new Date(2024, 2, 15, hour).toISOString(),
+				takenBy: [],
+				packageType: "blister",
+				blisters: [{ usage: 1, every: 1, start: "2024-03-15T15:00:00" }],
+				updatedAt: null,
+			},
+		];
+		vi.setSystemTime(new Date(2024, 2, 15, 17));
+		const takenDoses = new Set([`1-0-${Date.UTC(2024, 2, 15)}`]);
+		expect(calculateCoverage(meds, [], "en", 7, "automatic", takenDoses).all[0].medsLeft).toBe(30);
+	});
+
 	it("automatic mode does not double-count after intake time passes", () => {
 		// After the scheduled time, the dose is auto-consumed.
 		// If it was also marked as taken (earlier), it should NOT be counted twice.

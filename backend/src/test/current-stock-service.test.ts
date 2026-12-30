@@ -135,6 +135,59 @@ describe("computeMedicationCurrentStock", () => {
 		expect(currentStock).toBe(6);
 	});
 
+	it("counts an early dose across its occurrence after a same-day correction", () => {
+		const options = {
+			medication: medication({ lastStockCorrectionAt: new Date("2026-03-10T07:00:00.000Z") }),
+			doses: [dose({ takenAt: new Date("2026-03-10T06:00:00.000Z") })],
+			stockCalculationMode: "automatic" as const,
+		};
+		for (const time of ["07:00", "07:30", "08:00", "09:00"]) {
+			expect(computeMedicationCurrentStock({ ...options, nowMs: Date.parse(`2026-03-10T${time}:00Z`) })).toBe(9);
+		}
+	});
+
+	it("does not count a same-day marked dose whose occurrence is at or before the correction", () => {
+		const options = {
+			medication: medication({ lastStockCorrectionAt: new Date("2026-03-10T08:00:00.000Z") }),
+			doses: [dose({ takenAt: new Date("2026-03-10T06:00:00.000Z") })],
+			stockCalculationMode: "automatic" as const,
+			nowMs: Date.parse("2026-03-10T09:00:00Z"),
+		};
+		expect(computeMedicationCurrentStock(options)).toBe(10);
+	});
+
+	it("counts early doses once per recipient when automatic consumption takes over", () => {
+		const day = Date.UTC(2026, 2, 10);
+		const options = {
+			medication: medication({
+				takenByJson: JSON.stringify(["Ava", "Ben"]),
+				lastStockCorrectionAt: new Date("2026-03-10T07:00:00Z"),
+			}),
+			doses: [dose({ doseId: buildDoseId(7, 0, day, "Ava") }), dose({ id: 2, doseId: buildDoseId(7, 0, day, "Ben") })],
+			stockCalculationMode: "automatic" as const,
+		};
+		for (const time of ["07:30", "08:00", "09:00"]) {
+			expect(computeMedicationCurrentStock({ ...options, nowMs: Date.parse(`2026-03-10T${time}:00Z`) })).toBe(8);
+		}
+	});
+
+	it("uses the local occurrence time across a daylight-saving transition", () => {
+		process.env.TZ = "Europe/Berlin";
+		const options = {
+			medication: medication({
+				intakesJson: JSON.stringify([
+					{ usage: 1, every: 1, start: "2026-03-29T08:00:00", takenBy: null, intakeRemindersEnabled: false },
+				]),
+				lastStockCorrectionAt: new Date("2026-03-29T05:00:00Z"),
+			}),
+			doses: [dose({ doseId: buildDoseId(7, 0, Date.UTC(2026, 2, 29)) })],
+			stockCalculationMode: "automatic" as const,
+		};
+		for (const nowMs of [Date.parse("2026-03-29T05:30:00Z"), Date.parse("2026-03-29T07:00:00Z")]) {
+			expect(computeMedicationCurrentStock({ ...options, nowMs })).toBe(9);
+		}
+	});
+
 	it("counts manual doses only for their intake, on or after its start date, and after corrections", () => {
 		const march11 = new Date("2026-03-11T00:00:00.000Z").getTime();
 		const march12 = new Date("2026-03-12T00:00:00.000Z").getTime();

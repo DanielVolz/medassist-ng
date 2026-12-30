@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // This suite deliberately imports the production database client after pointing it at a
 // dedicated on-disk database. Route suites normally mock db/client, which cannot exercise
@@ -24,6 +24,7 @@ const [
 	dbClient,
 	schema,
 	auth,
+	doseRoutesModule,
 	medicationRoutesModule,
 	refillRoutesModule,
 	stock,
@@ -36,6 +37,7 @@ const [
 	import("../db/client.js"),
 	import("../db/schema.js"),
 	import("../plugins/auth.js"),
+	import("../routes/doses.js"),
 	import("../routes/medications.js"),
 	import("../routes/refills.js"),
 	import("../services/current-stock.js"),
@@ -45,6 +47,7 @@ const [
 const { db, migrationsReady, withImmediateWriteTransaction } = dbClient;
 const { asNeededIntakeEvents, doseTracking, medications, userSettings, users } = schema;
 const { getAnonymousUserId } = auth;
+const { doseRoutes } = doseRoutesModule;
 const { medicationRoutes } = medicationRoutesModule;
 const { refillRoutes } = refillRoutesModule;
 const { computeMedicationCurrentStockRaw } = stock;
@@ -127,6 +130,7 @@ describe("zero-schedule production write serialization", () => {
 		await migrationsReady;
 		app = Fastify({ logger: false, ajv: documentationSchemaAjv });
 		await app.register(sensible);
+		await app.register(doseRoutes);
 		await app.register(medicationRoutes);
 		await app.register(refillRoutes);
 		await app.ready();
@@ -430,4 +434,57 @@ process.stdin.once("data", async () => {
 			])
 		);
 	});
+
+	it.each(["dose-at-six", "dose-first", "refill-first"] as const)(
+		"keeps early-dose stock stable around the occurrence: %s",
+		async (order) => {
+			const originalTimezone = process.env.TZ;
+			process.env.TZ = "UTC";
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				vi.setSystemTime(new Date("2026-03-10T06:00:00Z"));
+				await db.delete(asNeededIntakeEvents);
+				await db.delete(doseTracking);
+				await db.delete(medications);
+				await db.delete(userSettings);
+				await db.insert(userSettings).values({ userId, stockCalculationMode: "automatic" });
+				const created = await app.inject({
+					method: "POST",
+					url: "/medications",
+					payload: medicationPayload([{ usage: 1, every: 1, start: "2026-03-10T08:00:00" }]),
+				});
+				expect(created.statusCode, created.body).toBe(200);
+				const medicationId = created.json().id as number;
+				const take = () =>
+					app.inject({
+						method: "POST",
+						url: "/doses/taken",
+						payload: { doseId: `${medicationId}-0-${Date.UTC(2026, 2, 10)}` },
+					});
+				const refill = () =>
+					app.inject({
+						method: "POST",
+						url: `/medications/${medicationId}/refill`,
+						payload: { packsAdded: 1 },
+					});
+				if (order !== "dose-at-six") vi.setSystemTime(new Date("2026-03-10T07:00:00Z"));
+				const first = await (order === "refill-first" ? refill() : take());
+				vi.setSystemTime(new Date("2026-03-10T07:00:00Z"));
+				const second = await (order === "refill-first" ? take() : refill());
+				expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+				for (const time of ["07:00", "07:30", "08:00", "09:00"]) {
+					vi.setSystemTime(new Date(`2026-03-10T${time}:00Z`));
+					const response = await app.inject({ method: "GET", url: "/doses/taken" });
+					expect(response.statusCode, response.body).toBe(200);
+					expect(
+						response.json().stock.find((item: { medicationId: number }) => item.medicationId === medicationId)
+					).toMatchObject({ currentStock: 19, currentStockExact: 19 });
+				}
+			} finally {
+				vi.useRealTimers();
+				if (originalTimezone === undefined) delete process.env.TZ;
+				else process.env.TZ = originalTimezone;
+			}
+		}
+	);
 });

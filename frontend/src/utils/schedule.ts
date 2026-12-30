@@ -178,31 +178,18 @@ export function calculateCoverage(
 
 				// Time-based: count doses where the scheduled time has already passed
 				let timeBasedConsumed = 0;
-				let lastAutoConsumedDateMs = 0;
+				let lastAutoConsumedMs = 0;
 
 				iterateIntakeOccurrences(intake, intakeStart, nowDate, (occurrence) => {
 					if (occurrence.getTime() <= stockCorrectionCutoff) return;
 					timeBasedConsumed += usageForStock * peopleForThisIntake.length;
-					lastAutoConsumedDateMs = new Date(
-						occurrence.getFullYear(),
-						occurrence.getMonth(),
-						occurrence.getDate()
-					).getTime();
+					lastAutoConsumedMs = occurrence.getTime();
 				});
 
 				// Early intakes: count future doses already marked as taken.
-				// The cutoff is the later of: last auto-consumed date or stock correction date.
+				// Compare scheduled times against the last automatic consumption or correction.
 				// This prevents double-counting (time-based + early-taken) and respects corrections.
-				// Known limitation (#1325): a dose taken early on the correction day can be deducted again when its occurrence passes.
-				const stockCorrectionDateOnly =
-					stockCorrectionCutoff > 0
-						? new Date(
-								new Date(stockCorrectionCutoff).getFullYear(),
-								new Date(stockCorrectionCutoff).getMonth(),
-								new Date(stockCorrectionCutoff).getDate()
-							).getTime()
-						: 0;
-				const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
+				const earlyCutoff = Math.max(lastAutoConsumedMs, stockCorrectionCutoff);
 
 				let earlyTakenConsumed = 0;
 				for (const doseId of takenDoses) {
@@ -210,8 +197,14 @@ export function calculateCoverage(
 					if (parts.length >= 3) {
 						const medId = parseInt(parts[0], 10);
 						const bIdx = parseInt(parts[1], 10);
-						const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
-						if (medId === m.id && bIdx === blisterIdx && timestamp > earlyCutoff) {
+						const occurrence = new Date(doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10)));
+						occurrence.setHours(
+							intakeStart.getHours(),
+							intakeStart.getMinutes(),
+							intakeStart.getSeconds(),
+							intakeStart.getMilliseconds()
+						);
+						if (medId === m.id && bIdx === blisterIdx && occurrence.getTime() > earlyCutoff) {
 							earlyTakenConsumed += usageForStock;
 						}
 					}

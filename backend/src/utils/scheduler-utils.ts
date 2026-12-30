@@ -89,10 +89,6 @@ function addLocalCalendarDays(date: Date, days: number): Date {
 	return next;
 }
 
-export function getDateOnlyTimestamp(date: Date): number {
-	return toDateOnly(date).getTime();
-}
-
 function getWeekdayFromDate(date: Date): Weekday {
 	const weekday = CANONICAL_WEEKDAY_ORDER.find((entry) => weekdayToJavascriptDay[entry] === date.getDay());
 	return weekday ?? "mon";

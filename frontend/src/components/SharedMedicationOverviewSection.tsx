@@ -131,7 +131,11 @@ export function SharedMedicationOverviewSection({
 									const overviewStatus = getOverviewStatus(medication.priority);
 
 									return (
-										<tr key={`${medication.name}-${medication.medicationStartDate ?? "no-start"}`}>
+										<tr
+											key={
+												medication.medicationId ?? `${medication.name}-${medication.medicationStartDate ?? "no-start"}`
+											}
+										>
 											<td>
 												<div className={sharedClasses["shared-overview-medication-cell"]}>
 													{renderMedicationAvatar(medication.name, medication.imageUrl)}
@@ -192,7 +196,7 @@ export function SharedMedicationOverviewSection({
 							return (
 								<article
 									className={sharedClasses["shared-overview-card"]}
-									key={`${medication.name}-${medication.medicationStartDate ?? "no-start"}`}
+									key={medication.medicationId ?? `${medication.name}-${medication.medicationStartDate ?? "no-start"}`}
 								>
 									<div className={sharedClasses["shared-overview-card-title"]}>
 										{renderMedicationAvatar(medication.name, medication.imageUrl)}

@@ -120,6 +120,7 @@ export type IntakeUnit = "ml" | "tsp" | "tbsp";
  * Extends Blister with per-intake user assignment.
  */
 export type Intake = {
+	scheduleIndex?: number; // Original owner index for a person-scoped shared schedule
 	usage: number;
 	every: number;
 	start: string;
@@ -374,6 +375,7 @@ type SharedMedication = {
 	stockAdjustment?: number; // Manual stock adjustment
 	currentStock?: number | null; // Authoritative backend stock (null if unavailable)
 	currentStockExact?: number | null; // Unfloored authoritative stock for exact days-left maths (null if unavailable)
+	dailyUsage?: number; // Scheduled usage for the share's recipient scope
 };
 
 export type SharedScheduleData = {
@@ -406,6 +408,7 @@ export type ExpiredLinkData = {
 };
 
 export type SharedMedicationOverviewItem = {
+	medicationId?: number;
 	name: string;
 	genericName: string | null;
 	imageUrl: string | null;

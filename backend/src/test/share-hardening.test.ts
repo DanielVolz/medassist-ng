@@ -260,7 +260,9 @@ describe("share link hardening", () => {
 		}
 
 		it("returns the unfloored stock with a fractional dose, rebase and as-needed effect in manual mode", async () => {
-			await testClient.execute("INSERT INTO user_settings (user_id, stock_calculation_mode) VALUES (1, 'manual')");
+			await testClient.execute(
+				"INSERT INTO user_settings (user_id, stock_calculation_mode, share_medication_overview) VALUES (1, 'manual', 1)"
+			);
 			const medicationId = await insertFractionalLiquidMedication({ start: buildLocalDoseStart() });
 			await insertDoseTracking({ doseId: buildDoseId(medicationId) });
 			await insertActiveEffect(medicationId, 1500);
@@ -270,7 +272,12 @@ describe("share link hardening", () => {
 
 			expect(response.statusCode, response.body).toBe(200);
 			// 10 ml + 0.25 rebase - 0.3 taken - 1.5 as-needed effect
-			expect(response.json().medications[0]).toMatchObject({ currentStock: 8, currentStockExact: 8.45 });
+			expect(response.json().medications[0]).toMatchObject({
+				currentStock: 8,
+				currentStockExact: 8.45,
+				dailyUsage: 0.3,
+			});
+			expect(response.json().medicationOverview[0].daysLeft).toBe(28);
 		});
 
 		it("returns the unfloored stock with a rebase and as-needed effect in automatic mode", async () => {
@@ -377,6 +384,7 @@ describe("share link hardening", () => {
 		expect(schedule.medicationOverview[0].daysLeft).toBe(5);
 		expect(schedule.medicationOverview[0].currentStock).toBe(20);
 		expect(schedule.medications[0].currentStock).toBe(schedule.medicationOverview[0].currentStock);
+		expect(schedule.medications[0].dailyUsage).toBe(4);
 
 		const overviewResponse = await app.inject({ method: "GET", url: "/share/abcdef0123456789/overview" });
 		expect(overviewResponse.statusCode, overviewResponse.body).toBe(200);
@@ -384,6 +392,11 @@ describe("share link hardening", () => {
 		expect(overview.language).toBe("en-US");
 		expect(JSON.stringify(overview)).not.toContain("Bob");
 		expect(overview.medications[0].daysLeft).toBe(5);
+
+		await insertShareToken({ token: "abcdef0123456790", takenBy: "all" });
+		const allResponse = await app.inject({ method: "GET", url: "/share/abcdef0123456790" });
+		expect(allResponse.statusCode, allResponse.body).toBe(200);
+		expect(allResponse.json().medications[0].dailyUsage).toBe(9);
 	});
 
 	it("reduces shared overview stock by the aggregate without disclosing the event or anchor", async () => {

@@ -2,12 +2,17 @@ import { APP_LANGUAGES, type MedicationStock } from "@medassist/shared";
 import { and, desc, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { db } from "../db/client.js";
+import { db, readSnapshot } from "../db/client.js";
 import { doseTracking, medications, shareTokens, userSettings, users } from "../db/schema.js";
 import { getAnonymousUserId, requireAuth } from "../plugins/auth.js";
 import { env } from "../plugins/env.js";
-import { filterScheduledDoseRows, getActiveAsNeededStockEffectsMilli } from "../services/as-needed-intakes-service.js";
-import { buildSharedMedicationOverview } from "../services/coverage.js";
+import {
+	excludeAsNeededAnchors,
+	selectActiveAsNeededStockEffects,
+	selectAsNeededAnchorRows,
+	toStockEffectsMilliMap,
+} from "../services/as-needed-intakes-service.js";
+import { buildSharedMedicationOverview, computeDailyDoseRate } from "../services/coverage.js";
 import { computeMedicationStockSnapshot } from "../services/current-stock.js";
 import {
 	getPublicShareContext,
@@ -226,13 +231,41 @@ async function getActiveMedicationsForPerson(userId: number, takenBy: string): P
 	});
 }
 
+async function loadSharedStockInputs(userId: number, takenBy: string) {
+	const [[settings], [owner], allMeds, doseRows, anchorRows, effectRows] = await readSnapshot([
+		db.select().from(userSettings).where(eq(userSettings.userId, userId)),
+		db.select({ username: users.username }).from(users).where(eq(users.id, userId)),
+		db
+			.select()
+			.from(medications)
+			.where(and(eq(medications.userId, userId), eq(medications.isObsolete, false))),
+		db.select().from(doseTracking).where(eq(doseTracking.userId, userId)),
+		selectAsNeededAnchorRows(db, userId),
+		selectActiveAsNeededStockEffects(db, userId),
+	]);
+	const meds = allMeds.filter((medication) => {
+		const schedule = normalizeMedicationSchedule(medication);
+		return personTakesMedication(takenBy, schedule.takenBy, schedule.intakes);
+	});
+	return {
+		settings,
+		owner,
+		meds,
+		doses: excludeAsNeededAnchors(doseRows, anchorRows),
+		asNeededStockEffectsMilli: toStockEffectsMilliMap(effectRows),
+	};
+}
+
 function toSharedScheduleMedication(
 	medication: MedicationRow,
 	shareTakenBy: string,
 	stock?: Omit<MedicationStock, "medicationId">
 ) {
 	const schedule = normalizeMedicationSchedule(medication);
-	const intakes = scopeIntakesToTakenBy(schedule.intakes, schedule.takenBy, shareTakenBy);
+	const intakes = scopeIntakesToTakenBy(schedule.intakes, schedule.takenBy, shareTakenBy).map((intake) => ({
+		...intake,
+		scheduleIndex: schedule.intakes.indexOf(intake),
+	}));
 	const blisters = intakes.map((intake) => ({
 		usage: intake.usage,
 		every: intake.every,
@@ -268,6 +301,7 @@ function toSharedScheduleMedication(
 		stockAdjustment: medication.stockAdjustment ?? 0,
 		currentStock: stock?.currentStock ?? null,
 		currentStockExact: stock?.currentStockExact ?? null,
+		dailyUsage: computeDailyDoseRate(intakes, medication, shareTakenBy === "all" ? schedule.takenBy.length : 1),
 	};
 }
 
@@ -321,6 +355,7 @@ export async function shareRoutes(app: FastifyInstance) {
 			},
 		},
 		async (request, reply) => {
+			reply.header("Cache-Control", "no-store");
 			const { token } = request.params;
 			const fingerprint = tokenFingerprint(token);
 
@@ -354,25 +389,20 @@ export async function shareRoutes(app: FastifyInstance) {
 				});
 			}
 
-			// Get user settings for stock thresholds
-			const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, share.userId));
-
-			// Get the username of the owner who created this share link
-			const [owner] = await db.select({ username: users.username }).from(users).where(eq(users.id, share.userId));
-
-			const meds = await getActiveMedicationsForPerson(share.userId, share.takenBy);
+			// Read stock inputs together so a refill or correction cannot mix two baselines.
+			const {
+				settings,
+				owner,
+				meds,
+				doses: scheduledDoses,
+				asNeededStockEffectsMilli,
+			} = await loadSharedStockInputs(share.userId, share.takenBy);
 			const shareMedicationOverview = settings?.shareMedicationOverview ?? false;
 
 			// Always fetch dose data for authoritative currentStock calculation
 			// (independent of shareMedicationOverview privacy setting)
-			const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
-				db,
-				share.userId,
-				meds.map((medication) => medication.id)
-			);
-			const doseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, share.userId));
-			const scheduledDoses = await filterScheduledDoseRows(db, share.userId, doseRows);
 			const stockCalculationMode = settings?.stockCalculationMode === "manual" ? "manual" : "automatic";
+			const nowMs = Date.now();
 
 			// Calculate authoritative currentStock for each medication
 			const medicationsWithBlisters = meds.map((medication) => {
@@ -381,6 +411,7 @@ export async function shareRoutes(app: FastifyInstance) {
 					doses: scheduledDoses,
 					stockCalculationMode,
 					asNeededStockEffectMilli: asNeededStockEffectsMilli.get(medication.id) ?? 0,
+					nowMs,
 				});
 				return toSharedScheduleMedication(medication, share.takenBy, stock);
 			});
@@ -393,6 +424,7 @@ export async function shareRoutes(app: FastifyInstance) {
 						stockCalculationMode,
 						shareTakenBy: share.takenBy,
 						asNeededStockEffectsMilli,
+						nowMs,
 					})
 				: null;
 
@@ -473,18 +505,10 @@ export async function shareRoutes(app: FastifyInstance) {
 				});
 			}
 
-			const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, share.userId));
-			const [owner] = await db.select({ username: users.username }).from(users).where(eq(users.id, share.userId));
-
-			const meds = await getActiveMedicationsForPerson(share.userId, share.takenBy);
-			const asNeededStockEffectsMilli = await getActiveAsNeededStockEffectsMilli(
-				db,
+			const { settings, owner, meds, doses, asNeededStockEffectsMilli } = await loadSharedStockInputs(
 				share.userId,
-				meds.map((medication) => medication.id)
+				share.takenBy
 			);
-
-			const doseRows = await db.select().from(doseTracking).where(eq(doseTracking.userId, share.userId));
-			const doses = await filterScheduledDoseRows(db, share.userId, doseRows);
 
 			const overview = buildSharedMedicationOverview({
 				medications: meds,

@@ -8,7 +8,6 @@ import {
 	APP_LANGUAGES,
 	type AppLanguage,
 	canonicalizeDoseId,
-	doseDayKeyToLocalDayStartMs,
 	getDoseDayKeyMs,
 	LEGACY_APP_LANGUAGES,
 	normalizeAppLanguage,
@@ -25,23 +24,15 @@ import { loadScheduleCollapseState, saveCollapsedDaySet } from "../features/sche
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import type { IntakeJournalEntry } from "../hooks/useIntakeJournal";
 import { useModalHistory } from "../hooks/useModalHistory";
-import type { ExpiredLinkData, SharedScheduleData } from "../types";
-import {
-	allowsPillFormSelection,
-	getMedDisplayName,
-	getMedTotal,
-	type IntakeUnit,
-	isLiquidContainerPackageType,
-	isTubePackageType,
-	type StockThresholds,
-} from "../types";
+import type { ExpiredLinkData, SharedMedicationOverviewItem, SharedScheduleData } from "../types";
+import { allowsPillFormSelection, getMedDisplayName, type IntakeUnit, type StockThresholds } from "../types";
 import { AppButton } from "../ui/primitives/AppButton";
 import { AppTooltip, AppTooltipTrigger } from "../ui/primitives/AppTooltip";
 import { withClientTimezone } from "../utils/client-timezone";
 import { isSkippedDoseRow, resolveEffectiveDoseRows, toStoredDoseId } from "../utils/dose-id-aliases";
 import { formatDisplayDate, getSystemLocale } from "../utils/formatters";
-import { getIntakeDailyRate, getMedicationIntakes, iterateIntakeOccurrences } from "../utils/intake-schedule";
-import { convertLiquidUsageToMl, type UnitLabelVariant } from "../utils/intake-units";
+import { getMedicationIntakes, iterateIntakeOccurrences } from "../utils/intake-schedule";
+import type { UnitLabelVariant } from "../utils/intake-units";
 import { getStockStatus, isDoseDismissed, parseLocalDateTime } from "../utils/schedule";
 import authClasses from "./Auth.module.css";
 import doseButtonClasses from "./DoseActionButton.module.css";
@@ -97,6 +88,28 @@ function getSharedLanguage(language: unknown): AppLanguage | null {
 	return null;
 }
 
+function isAvailableStock(value: number | null | undefined): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function findOverviewMedication(
+	data: SharedScheduleData,
+	medication: SharedScheduleData["medications"][number]
+): SharedMedicationOverviewItem | null {
+	const overview = data.medicationOverview ?? [];
+	const idMatches = overview.filter((item) => item.medicationId === medication.id);
+	if (idMatches.length === 1) return idMatches[0];
+	if (idMatches.length > 1) return null;
+
+	const scheduleNameMatches = data.medications.filter((item) => item.name === medication.name);
+	const overviewNameMatches = overview.filter((item) => item.medicationId == null && item.name === medication.name);
+	const conflictingIdMatch = overview.some(
+		(item) => item.name === medication.name && item.medicationId != null && item.medicationId !== medication.id
+	);
+	if (scheduleNameMatches.length !== 1 || overviewNameMatches.length !== 1 || conflictingIdMatch) return null;
+	return overviewNameMatches[0];
+}
+
 export function SharedSchedule() {
 	const { token } = useParams<{ token: string }>();
 	const { t, i18n } = useTranslation();
@@ -128,19 +141,6 @@ export function SharedSchedule() {
 		},
 		[token]
 	);
-
-	const isLiquidContainerMed = (med: SharedScheduleData["medications"][number] | undefined) =>
-		isLiquidContainerPackageType(med?.packageType);
-
-	const convertUsageForStock = (
-		usage: number,
-		med: SharedScheduleData["medications"][number] | undefined,
-		unit: IntakeUnit | null | undefined
-	): number => {
-		if (isTubePackageType(med?.packageType)) return 0;
-		if (!isLiquidContainerMed(med)) return usage;
-		return convertLiquidUsageToMl(usage, unit);
-	};
 
 	const formatDoseUsageLabel = (
 		med: SharedScheduleData["medications"][number] | undefined,
@@ -906,6 +906,7 @@ export function SharedSchedule() {
 		const doses: {
 			id: string;
 			when: number;
+			medicationId: number;
 			medName: string;
 			usage: number;
 			intakeUnit?: IntakeUnit | null;
@@ -933,11 +934,12 @@ export function SharedSchedule() {
 					// Must match buildSchedulePreview in schedule.ts exactly
 					const dayKeyMs = getDoseDayKeyMs(d);
 					// Dose ID includes person suffix if there's a per-intake takenBy
-					const baseDoseId = `${med.id}-${intakeIdx}-${dayKeyMs}`;
+					const baseDoseId = `${med.id}-${intake.scheduleIndex ?? intakeIdx}-${dayKeyMs}`;
 					const doseId = intake.takenBy ? `${baseDoseId}-${intake.takenBy}` : baseDoseId;
 					doses.push({
 						id: doseId,
 						when: t,
+						medicationId: med.id,
 						medName: getMedDisplayName(med),
 						usage: intake.usage,
 						intakeUnit: intake.intakeUnit ?? null,
@@ -960,7 +962,10 @@ export function SharedSchedule() {
 				dateStr: string;
 				date: Date;
 				isPast: boolean;
-				meds: Map<string, { medName: string; total: number; doses: DoseInfo[]; lastWhen: number }>;
+				meds: Map<
+					number,
+					{ medicationId: number; medName: string; total: number; doses: DoseInfo[]; lastWhen: number }
+				>;
 			}
 		>();
 
@@ -971,7 +976,8 @@ export function SharedSchedule() {
 				isPast: dose.isPast,
 				meds: new Map(),
 			};
-			const medEntry = day.meds.get(dose.medName) ?? {
+			const medEntry = day.meds.get(dose.medicationId) ?? {
+				medicationId: dose.medicationId,
 				medName: dose.medName,
 				total: 0,
 				doses: [],
@@ -980,7 +986,7 @@ export function SharedSchedule() {
 			medEntry.total += dose.usage;
 			medEntry.doses.push(dose);
 			medEntry.lastWhen = Math.max(medEntry.lastWhen, dose.when);
-			day.meds.set(dose.medName, medEntry);
+			day.meds.set(dose.medicationId, medEntry);
 			days.set(dose.dateStr, day);
 		}
 
@@ -1015,127 +1021,31 @@ export function SharedSchedule() {
 		return { todayDay: todayEntry || null, futureDays: future };
 	}, [schedule, data?.scheduleDays, i18n.language]);
 
-	// Calculate coverage for stock status colors — matches main app's calculateCoverage logic
-	// Uses time-based automatic consumption (same as DashboardPage) for accurate stock levels
+	// Stock is owner-wide; daily usage reflects this share's recipient scope.
 	const coverageByMed = useMemo(() => {
 		if (!data) return {};
-		const now = Date.now();
-		const calcMode = data.stockCalculationMode ?? "automatic";
-		const coverage: Record<string, { daysLeft: number | null; medsLeft: number; dailyUsage: number }> = {};
+		const coverage: Record<number, { daysLeft: number | null; medsLeft: number }> = {};
 
 		for (const med of data.medications) {
-			const intakes = getMedicationIntakes(med);
+			const hasMedicationStock = isAvailableStock(med.currentStock);
+			const overviewMedication = hasMedicationStock ? null : findOverviewMedication(data, med);
+			const medsLeft = hasMedicationStock ? med.currentStock : overviewMedication?.currentStock;
+			if (!isAvailableStock(medsLeft)) continue;
 
-			// Count unique people from all intakes (for per-intake takenBy)
-			const uniquePeople = new Set<string>();
-			intakes.forEach((intake) => {
-				if (intake.takenBy) uniquePeople.add(intake.takenBy);
-			});
-			med.takenBy?.forEach((person) => uniquePeople.add(person));
-			const personCount = Math.max(1, uniquePeople.size || med.takenBy?.length || 1);
-
-			// Calculate daily consumption rate accounting for per-intake takenBy
-			let dailyRate = 0;
-			intakes.forEach((intake) => {
-				const usageForStock = convertUsageForStock(intake.usage, med, intake.intakeUnit ?? "ml");
-				const baseRate = usageForStock * getIntakeDailyRate(intake);
-				if (intake?.takenBy) {
-					dailyRate += baseRate; // Per-intake takenBy: 1 person
-				} else {
-					dailyRate += baseRate * personCount; // Legacy: all people
-				}
-			});
-
-			let consumed = 0;
-			const stockCorrectionCutoff = med.lastStockCorrectionAt ? med.lastStockCorrectionAt : 0;
-
-			if (calcMode === "automatic") {
-				// Time-based: every scheduled dose counts as consumed once its time has passed
-				intakes.forEach((intake, blisterIdx) => {
-					const usageForStock = convertUsageForStock(intake.usage, med, intake.intakeUnit ?? "ml");
-					const intakeStart = parseLocalDateTime(intake.start);
-					if (Number.isNaN(intakeStart.getTime())) return;
-
-					const intakePerson = intake?.takenBy;
-					const fallbackPeople = med.takenBy?.length > 0 ? med.takenBy : [null];
-					const peopleForThisIntake = intakePerson ? [intakePerson] : fallbackPeople;
-
-					let timeBasedConsumed = 0;
-					let lastAutoConsumedDateMs = 0;
-
-					iterateIntakeOccurrences(intake, intakeStart, new Date(now), (occurrence) => {
-						if (occurrence.getTime() <= stockCorrectionCutoff) return;
-						timeBasedConsumed += usageForStock * peopleForThisIntake.length;
-						lastAutoConsumedDateMs = new Date(
-							occurrence.getFullYear(),
-							occurrence.getMonth(),
-							occurrence.getDate()
-						).getTime();
-					});
-
-					// Early intakes: future doses already marked as taken
-					const stockCorrectionDateOnly =
-						stockCorrectionCutoff > 0
-							? new Date(
-									new Date(stockCorrectionCutoff).getFullYear(),
-									new Date(stockCorrectionCutoff).getMonth(),
-									new Date(stockCorrectionCutoff).getDate()
-								).getTime()
-							: 0;
-					const earlyCutoff = Math.max(lastAutoConsumedDateMs, stockCorrectionDateOnly);
-
-					let earlyTakenConsumed = 0;
-					for (const doseId of takenDoses) {
-						const parts = doseId.split("-");
-						if (parts.length >= 3) {
-							const medId = parseInt(parts[0], 10);
-							const bIdx = parseInt(parts[1], 10);
-							const timestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
-							if (medId === med.id && bIdx === blisterIdx && timestamp > earlyCutoff) {
-								earlyTakenConsumed += usageForStock;
-							}
-						}
-					}
-
-					consumed += timeBasedConsumed + earlyTakenConsumed;
-				});
-			} else {
-				// Manual mode: only count explicitly taken doses
-				takenDoses.forEach((doseId) => {
-					const parts = doseId.split("-");
-					if (parts.length >= 3) {
-						const medId = parseInt(parts[0], 10);
-						const blisterIdx = parseInt(parts[1], 10);
-						const doseTimestamp = doseDayKeyToLocalDayStartMs(parseInt(parts[2], 10));
-						if (medId === med.id && intakes[blisterIdx]) {
-							const blisterStartDate = new Date(intakes[blisterIdx].start);
-							const blisterStartDateOnly = new Date(
-								blisterStartDate.getFullYear(),
-								blisterStartDate.getMonth(),
-								blisterStartDate.getDate()
-							).getTime();
-							const afterCorrection = stockCorrectionCutoff === 0 || doseTimestamp > stockCorrectionCutoff;
-							if (!Number.isNaN(blisterStartDateOnly) && doseTimestamp >= blisterStartDateOnly && afterCorrection) {
-								consumed += convertUsageForStock(
-									intakes[blisterIdx].usage,
-									med,
-									intakes[blisterIdx].intakeUnit ?? "ml"
-								);
-							}
-						}
-					}
-				});
-			}
-
-			const totalPills = getMedTotal(med);
-			const medsLeft = Math.max(0, totalPills - consumed);
-			const rawDaysLeft = dailyRate > 0 ? medsLeft / dailyRate : null;
-			const daysLeft = rawDaysLeft !== null ? Math.max(0, Math.floor(rawDaysLeft)) : null;
-
-			coverage[getMedDisplayName(med)] = { daysLeft, medsLeft: Number(medsLeft.toFixed(1)), dailyUsage: dailyRate };
+			const dailyUsage = typeof med.dailyUsage === "number" && Number.isFinite(med.dailyUsage) ? med.dailyUsage : 0;
+			const exactStock = isAvailableStock(med.currentStockExact) ? med.currentStockExact : medsLeft;
+			const overviewDaysLeft = overviewMedication?.daysLeft;
+			const daysLeft = hasMedicationStock
+				? dailyUsage > 0
+					? Math.max(0, Math.floor(exactStock / dailyUsage))
+					: null
+				: typeof overviewDaysLeft === "number" && Number.isFinite(overviewDaysLeft) && overviewDaysLeft >= 0
+					? overviewDaysLeft
+					: null;
+			coverage[med.id] = { daysLeft, medsLeft };
 		}
 		return coverage;
-	}, [data, takenDoses]);
+	}, [data]);
 
 	const sharedStockThresholds = useMemo<StockThresholds | null>(() => {
 		if (!data?.stockThresholds) return null;
@@ -1154,28 +1064,8 @@ export function SharedSchedule() {
 		};
 	}, [data?.stockThresholds]);
 
-	const medicationOverviewByName = useMemo(() => {
-		const overview = new Map<string, NonNullable<SharedScheduleData["medicationOverview"]>[number]>();
-		for (const item of data?.medicationOverview ?? []) {
-			overview.set(item.name, item);
-		}
-		return overview;
-	}, [data?.medicationOverview]);
-
-	const emptyByOverviewName = useMemo(() => {
-		const emptyNames = new Set<string>();
-		for (const item of data?.medicationOverview ?? []) {
-			if ((item.currentStock ?? 0) <= 0) {
-				emptyNames.add(item.name);
-			}
-		}
-		return emptyNames;
-	}, [data?.medicationOverview]);
-
-	function isMedicationEmpty(medName: string): boolean {
-		const stock = data?.medications.find((med) => getMedDisplayName(med) === medName)?.currentStock;
-		if (typeof stock === "number" && Number.isFinite(stock)) return stock <= 0;
-		return emptyByOverviewName.has(medName) || (coverageByMed[medName]?.medsLeft ?? 1) <= 0;
+	function isMedicationEmpty(medicationId: number): boolean {
+		return (coverageByMed[medicationId]?.medsLeft ?? 1) <= 0;
 	}
 
 	const isDoseTakenForDisplay = useCallback((doseId: string) => takenDoses.has(doseId), [takenDoses]);
@@ -1395,7 +1285,7 @@ export function SharedSchedule() {
 
 										// Count missed doses that are NOT dismissed (for warning icon)
 										const missedNotDismissedCount = day.meds.reduce((count, item) => {
-											const med = data.medications.find((m) => getMedDisplayName(m) === item.medName);
+											const med = data.medications.find((m) => m.id === item.medicationId);
 											const dismissedUntilDate = med?.dismissedUntil ?? undefined;
 											return (
 												count +
@@ -1415,7 +1305,7 @@ export function SharedSchedule() {
 										return (
 											<div
 												key={day.dateStr}
-												className={`day-block past ${isCollapsed ? "collapsed" : ""} ${allReallyTaken ? "all-taken" : pastMissedClass} ${day.meds.some((item) => isMedicationEmpty(item.medName)) ? "stock-danger" : ""}`}
+												className={`day-block past ${isCollapsed ? "collapsed" : ""} ${allReallyTaken ? "all-taken" : pastMissedClass} ${day.meds.some((item) => isMedicationEmpty(item.medicationId)) ? "stock-danger" : ""}`}
 											>
 												<div
 													className="day-divider clickable"
@@ -1448,27 +1338,17 @@ export function SharedSchedule() {
 												</div>
 												{!isCollapsed &&
 													day.meds.map((item) => {
-														const med = data.medications.find((m) => getMedDisplayName(m) === item.medName);
-														const medCoverage = coverageByMed[item.medName];
-														const isEmpty = isMedicationEmpty(item.medName);
-														const medOverview = medicationOverviewByName.get(item.medName);
+														const med = data.medications.find((m) => m.id === item.medicationId);
+														const medCoverage = coverageByMed[item.medicationId];
+														const isEmpty = isMedicationEmpty(item.medicationId);
 														let stockStatus = null;
-														if (!isEmpty && sharedStockThresholds) {
-															if (medOverview && medOverview.currentStock !== null) {
-																stockStatus = getStockStatus(
-																	medOverview.daysLeft,
-																	medOverview.currentStock,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															} else if (medCoverage) {
-																stockStatus = getStockStatus(
-																	medCoverage.daysLeft,
-																	medCoverage.medsLeft,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															}
+														if (!isEmpty && sharedStockThresholds && medCoverage) {
+															stockStatus = getStockStatus(
+																medCoverage.daysLeft,
+																medCoverage.medsLeft,
+																sharedStockThresholds,
+																med?.packageType
+															);
 														}
 														const isLowStock = stockStatus?.className === "warning";
 														const rowClasses = ["time-row"];
@@ -1635,7 +1515,7 @@ export function SharedSchedule() {
 										return (
 											<div
 												key={day.dateStr}
-												className={`day-block ${isCollapsed ? "collapsed" : ""} ${allDayTaken ? "all-taken" : ""} today ${day.meds.some((item) => isMedicationEmpty(item.medName)) ? "stock-danger" : ""}`}
+												className={`day-block ${isCollapsed ? "collapsed" : ""} ${allDayTaken ? "all-taken" : ""} today ${day.meds.some((item) => isMedicationEmpty(item.medicationId)) ? "stock-danger" : ""}`}
 											>
 												<div
 													className="day-divider clickable"
@@ -1658,27 +1538,17 @@ export function SharedSchedule() {
 												</div>
 												{!isCollapsed &&
 													day.meds.map((item) => {
-														const med = data.medications.find((m) => getMedDisplayName(m) === item.medName);
-														const medCoverage = coverageByMed[item.medName];
-														const isEmpty = isMedicationEmpty(item.medName);
-														const medOverview = medicationOverviewByName.get(item.medName);
+														const med = data.medications.find((m) => m.id === item.medicationId);
+														const medCoverage = coverageByMed[item.medicationId];
+														const isEmpty = isMedicationEmpty(item.medicationId);
 														let stockStatus = null;
-														if (!isEmpty && sharedStockThresholds) {
-															if (medOverview && medOverview.currentStock !== null) {
-																stockStatus = getStockStatus(
-																	medOverview.daysLeft,
-																	medOverview.currentStock,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															} else if (medCoverage) {
-																stockStatus = getStockStatus(
-																	medCoverage.daysLeft,
-																	medCoverage.medsLeft,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															}
+														if (!isEmpty && sharedStockThresholds && medCoverage) {
+															stockStatus = getStockStatus(
+																medCoverage.daysLeft,
+																medCoverage.medsLeft,
+																sharedStockThresholds,
+																med?.packageType
+															);
 														}
 														const isLowStock = stockStatus?.className === "warning";
 														const rowClasses = ["time-row"];
@@ -1829,7 +1699,7 @@ export function SharedSchedule() {
 										return (
 											<div
 												key={day.dateStr}
-												className={`day-block ${isCollapsed ? "collapsed" : ""} ${allDayTaken ? "all-taken" : ""} ${day.meds.some((item) => isMedicationEmpty(item.medName)) ? "stock-danger" : ""}`}
+												className={`day-block ${isCollapsed ? "collapsed" : ""} ${allDayTaken ? "all-taken" : ""} ${day.meds.some((item) => isMedicationEmpty(item.medicationId)) ? "stock-danger" : ""}`}
 											>
 												<div
 													className="day-divider clickable"
@@ -1852,27 +1722,17 @@ export function SharedSchedule() {
 												</div>
 												{!isCollapsed &&
 													day.meds.map((item) => {
-														const med = data.medications.find((m) => getMedDisplayName(m) === item.medName);
-														const medCoverage = coverageByMed[item.medName];
-														const isEmpty = isMedicationEmpty(item.medName);
-														const medOverview = medicationOverviewByName.get(item.medName);
+														const med = data.medications.find((m) => m.id === item.medicationId);
+														const medCoverage = coverageByMed[item.medicationId];
+														const isEmpty = isMedicationEmpty(item.medicationId);
 														let stockStatus = null;
-														if (!isEmpty && sharedStockThresholds) {
-															if (medOverview && medOverview.currentStock !== null) {
-																stockStatus = getStockStatus(
-																	medOverview.daysLeft,
-																	medOverview.currentStock,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															} else if (medCoverage) {
-																stockStatus = getStockStatus(
-																	medCoverage.daysLeft,
-																	medCoverage.medsLeft,
-																	sharedStockThresholds,
-																	med?.packageType
-																);
-															}
+														if (!isEmpty && sharedStockThresholds && medCoverage) {
+															stockStatus = getStockStatus(
+																medCoverage.daysLeft,
+																medCoverage.medsLeft,
+																sharedStockThresholds,
+																med?.packageType
+															);
 														}
 														const isLowStock = stockStatus?.className === "warning";
 														const rowClasses = ["time-row"];

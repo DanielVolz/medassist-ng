@@ -9,12 +9,13 @@ import {
 	normalizeMedicationSchedule,
 	scopeIntakesToTakenBy,
 } from "../utils/scheduler-utils.js";
-import { computeMedicationCurrentStock, groupDosesByMedication } from "./current-stock.js";
+import { computeMedicationStockSnapshot, groupDosesByMedication } from "./current-stock.js";
 
 type MedicationRow = typeof medications.$inferSelect;
 type DoseRow = typeof doseTracking.$inferSelect;
 
 export type SharedMedicationOverviewItem = {
+	medicationId: number;
 	name: string;
 	genericName: string | null;
 	imageUrl: string | null;
@@ -59,10 +60,11 @@ function computeCapacity(medication: MedicationRow): number {
 	return medication.packCount * medication.blistersPerPack * medication.pillsPerBlister + medication.looseTablets;
 }
 
-function computeDailyDoseRate(intakes: Intake[], medication: MedicationRow): number {
+export function computeDailyDoseRate(intakes: Intake[], medication: MedicationRow, personCount: number): number {
 	return intakes.reduce((sum, intake) => {
 		const normalizedUsage = normalizeIntakeUsageForStock(intake, medication.medicationForm, medication.packageType);
-		return sum + normalizedUsage * getAverageOccurrencesPerDay(intake);
+		const peoplePerOccurrence = intake.takenBy ? 1 : Math.max(1, personCount);
+		return sum + normalizedUsage * getAverageOccurrencesPerDay(intake) * peoplePerOccurrence;
 	}, 0);
 }
 
@@ -106,6 +108,7 @@ export function buildSharedMedicationOverview(options: {
 	stockCalculationMode: "automatic" | "manual";
 	shareTakenBy?: string;
 	asNeededStockEffectsMilli?: Map<number, number>;
+	nowMs?: number;
 }): SharedMedicationOverviewItem[] {
 	const {
 		medications: medicationRows,
@@ -114,6 +117,7 @@ export function buildSharedMedicationOverview(options: {
 		stockCalculationMode,
 		shareTakenBy,
 		asNeededStockEffectsMilli,
+		nowMs,
 	} = options;
 
 	const dosesByMedication = groupDosesByMedication(doses);
@@ -123,24 +127,28 @@ export function buildSharedMedicationOverview(options: {
 
 	return medicationRows.map((medication) => {
 		const schedule = normalizeMedicationSchedule(medication);
-		const intakes =
+		const personScopedIntakes =
 			shareTakenBy == null ? schedule.intakes : scopeIntakesToTakenBy(schedule.intakes, schedule.takenBy, shareTakenBy);
 
 		const capacity = computeCapacity(medication);
-		const dailyDoseRate = computeDailyDoseRate(intakes, medication);
+		const personCount = shareTakenBy != null && shareTakenBy !== "all" ? 1 : schedule.takenBy.length;
+		const dailyDoseRate = computeDailyDoseRate(personScopedIntakes, medication, personCount);
 		// Stock belongs to the medication, so the recipient sees the owner's number; only the schedule-derived
 		// details below are scoped to the shared person.
-		const currentStock = computeMedicationCurrentStock({
+		const stock = computeMedicationStockSnapshot({
 			medication,
 			doses: dosesByMedication.get(medication.id) ?? [],
 			stockCalculationMode,
 			asNeededStockEffectMilli: asNeededStockEffectsMilli?.get(medication.id) ?? 0,
+			nowMs,
 		});
-		const daysLeft = dailyDoseRate > 0 ? Math.floor(currentStock / dailyDoseRate) : null;
+		const currentStock = stock.currentStock;
+		const daysLeft = dailyDoseRate > 0 ? Math.floor(stock.currentStockExact / dailyDoseRate) : null;
 		const depletionDate =
 			daysLeft === null ? null : toDateOnlyString(new Date(todayDate.getTime() + daysLeft * 86_400_000));
 		const priority = computeOverviewPriority(currentStock, daysLeft, thresholdDays);
 		return {
+			medicationId: medication.id,
 			name: medication.name,
 			genericName: medication.genericName,
 			imageUrl: medication.imageUrl,
@@ -158,7 +166,7 @@ export function buildSharedMedicationOverview(options: {
 			currentStock,
 			capacity,
 			daysLeft,
-			nextIntakeDate: computeNextIntakeDate(intakes, todayDateOnly),
+			nextIntakeDate: computeNextIntakeDate(personScopedIntakes, todayDateOnly),
 			depletionDate,
 			priority,
 			expiryDate: toNullableDate(medication.expiryDate),
